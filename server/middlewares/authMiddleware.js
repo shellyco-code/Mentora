@@ -1,4 +1,5 @@
 import { auth } from '../config/firebaseConfig.js'
+import logger from '../utils/logger.js'
 
 export const verifyToken = async (req, res, next) => {
   try {
@@ -14,7 +15,7 @@ export const verifyToken = async (req, res, next) => {
     req.user = decodedToken
     next()
   } catch (error) {
-    console.error('Token verification error:', error)
+    logger.warn({ reqId: req.id, code: error?.code }, 'Token verification failed')
     res.status(401).json({ error: 'Invalid token' })
   }
 }

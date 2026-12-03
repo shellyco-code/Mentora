@@ -2,6 +2,7 @@ import admin from 'firebase-admin'
 import { readFileSync, existsSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { dirname, join } from 'path'
+import logger from '../utils/logger.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -16,8 +17,7 @@ if (process.env.FIREBASE_SERVICE_ACCOUNT) {
   const serviceAccountPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH || './serviceAccountKey.json'
   const fullPath = join(__dirname, '..', serviceAccountPath)
   if (!existsSync(fullPath)) {
-    console.error('❌ Firebase service account key not found!')
-    console.error('Set FIREBASE_SERVICE_ACCOUNT env var or place serviceAccountKey.json in server/')
+    logger.error('Firebase service account key not found; set FIREBASE_SERVICE_ACCOUNT or place serviceAccountKey.json in server/')
     process.exit(1)
   }
   serviceAccount = JSON.parse(readFileSync(fullPath, 'utf8'))

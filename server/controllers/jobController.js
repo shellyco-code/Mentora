@@ -1,80 +1,115 @@
 import { db } from '../config/firebaseConfig.js'
 import aiService from '../services/aiService.js'
+import { extractUserSkills, computeJobMatchScore, mapAdzunaJob } from '../utils/jobHelpers.js'
+import logger from '../utils/logger.js'
+
+const SIX_HOURS_MS = 6 * 60 * 60 * 1000
+const ADZUNA_TIMEOUT_MS = 8000
 
 export const getJobRecommendations = async (req, res) => {
   try {
     const userId = req.user.uid
 
     const userDoc = await db.collection('users').doc(userId).get()
-    
+
     if (!userDoc.exists) {
       return res.status(404).json({ error: 'User profile not found. Please complete your profile first.' })
     }
-    
+
     const userData = userDoc.data()
 
     if (!userData.targetCareer) {
       return res.status(400).json({ error: 'Please set your target career in profile first.' })
     }
 
-    const skills = userData.skills?.split(',').map(s => s.trim()) || []
-    
-    // Check if Adzuna API keys are configured
-    const appId = process.env.ADZUNA_APP_ID || '20a31ead'
-    const appKey = process.env.ADZUNA_APP_KEY || 'c135b8df0f7843dfe01976e855cf86ef'
-    
-    let recommendations;
+    // Return cached recommendations if fresh (< 6h) and targetCareer is unchanged
+    const cacheRef = db.collection('jobRecommendations').doc(userId)
+    const cacheDoc = await cacheRef.get()
+    if (cacheDoc.exists) {
+      const cached = cacheDoc.data()
+      const ageMs = Date.now() - new Date(cached.createdAt || 0).getTime()
+      if (
+        cached.targetCareer === userData.targetCareer &&
+        ageMs < SIX_HOURS_MS &&
+        Array.isArray(cached.jobs) &&
+        cached.jobs.length > 0
+      ) {
+        return res.json({ jobs: cached.jobs, targetCareer: cached.targetCareer, cached: true })
+      }
+    }
+
+    const skills = extractUserSkills(userData)
+
+    const appId = process.env.ADZUNA_APP_ID
+    const appKey = process.env.ADZUNA_APP_KEY
+
+    let recommendations
 
     if (appId && appKey) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), ADZUNA_TIMEOUT_MS)
       try {
-        console.log('Fetching real jobs from Adzuna...')
         const query = userData.targetCareer
-        const country = 'in' // Default to India, can be made dynamic
-        
-        const adzunaUrl = `https://api.adzuna.com/v1/api/jobs/${country}/search/1?app_id=${appId}&app_key=${appKey}&results_per_page=10&what=${encodeURIComponent(query)}&content-type=application/json`
-        
-        const response = await fetch(adzunaUrl)
+        const country = process.env.ADZUNA_COUNTRY || 'in'
+
+        const adzunaUrl = `https://api.adzuna.com/v1/api/jobs/${encodeURIComponent(country)}/search/1?app_id=${encodeURIComponent(appId)}&app_key=${encodeURIComponent(appKey)}&results_per_page=10&what=${encodeURIComponent(query)}&content-type=application/json`
+
+        const response = await fetch(adzunaUrl, { signal: controller.signal })
+        if (!response.ok) {
+          throw new Error(`Adzuna API returned status ${response.status}`)
+        }
         const data = await response.json()
-        
-        if (data.results && data.results.length > 0) {
+
+        if (Array.isArray(data.results) && data.results.length > 0) {
           recommendations = {
-            jobs: data.results.map(job => ({
-              title: job.title.replace(/<\/?[^>]+(>|$)/g, ""), // Clean HTML tags
-              company: job.company.display_name,
-              location: job.location.display_name,
-              type: job.contract_type || 'Full-time',
-              salary: job.salary_min ? `₹${job.salary_min} - ₹${job.salary_max}` : 'Not disclosed',
-              description: job.description.replace(/<\/?[^>]+(>|$)/g, "").slice(0, 200) + '...',
-              skills: job.category.label.split(' '),
-              matchScore: Math.floor(Math.random() * (95 - 75 + 1)) + 75, // Simulated match score
-              link: job.redirect_url || `https://www.google.com/search?q=${encodeURIComponent(job.title + ' ' + job.company + ' job')}`
-            }))
+            jobs: data.results.map(job => mapAdzunaJob(job, skills))
           }
-          console.log(`✅ Found ${recommendations.jobs.length} jobs from Adzuna`)
-        } else {
-          console.log('⚠️ Adzuna returned 0 results for query:', query)
         }
       } catch (apiErr) {
-        console.error('Adzuna API Error, falling back to AI:', apiErr.message)
+        logger.warn({ err: apiErr?.message }, 'Adzuna API error, falling back to AI')
+      } finally {
+        clearTimeout(timer)
       }
     }
 
     // Fallback to AI if real API failed or was not configured
     if (!recommendations) {
-      console.log('Using AI Fallback for job recommendations')
-      recommendations = await aiService.generateJobRecommendations(userData, skills)
+      const aiResult = await aiService.generateJobRecommendations(userData, skills)
+      const aiJobs = Array.isArray(aiResult?.jobs) ? aiResult.jobs : []
+      recommendations = {
+        jobs: aiJobs.map(job => {
+          const { matchScore, matchedSkills } = computeJobMatchScore(
+            skills,
+            job?.title,
+            job?.description,
+            job?.skills
+          )
+          return {
+            title: job?.title || 'Untitled Role',
+            company: job?.company || 'Unknown company',
+            location: job?.location || 'Remote',
+            type: job?.type || 'Full-time',
+            salary: job?.salary || 'Not disclosed',
+            description: job?.description || '',
+            skills: Array.isArray(job?.skills) && job.skills.length > 0 ? job.skills : matchedSkills,
+            matchedSkills,
+            matchScore,
+            link: job?.link || `https://www.google.com/search?q=${encodeURIComponent(`${job?.title || 'developer'} job`)}`
+          }
+        })
+      }
     }
 
-    // Save to Firestore for history
-    await db.collection('jobRecommendations').add({
+    await cacheRef.set({
       userId,
+      targetCareer: userData.targetCareer,
       ...recommendations,
       createdAt: new Date().toISOString()
     })
 
     res.json(recommendations)
   } catch (error) {
-    console.error('Get job recommendations error:', error)
+    logger.error({ err: error?.message }, 'Get job recommendations error')
     res.status(500).json({ error: 'Failed to get job recommendations' })
   }
 }

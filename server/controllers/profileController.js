@@ -1,23 +1,38 @@
 import { db } from '../config/firebaseConfig.js'
+import { sanitizeProfilePayload, ProfileValidationError } from '../utils/profileValidator.js'
+import logger from '../utils/logger.js'
+
+const upsertUserProfile = async (userId, allowedData) => {
+  const userRef = db.collection('users').doc(userId)
+  const existingDoc = await userRef.get()
+  const now = new Date().toISOString()
+
+  const profileData = {
+    ...allowedData,
+    userId,
+    ...(existingDoc.exists && existingDoc.data()?.createdAt ? {} : { createdAt: now }),
+    updatedAt: now
+  }
+
+  await userRef.set(profileData, { merge: true })
+  return profileData
+}
 
 export const createProfile = async (req, res) => {
   try {
     const userId = req.user.uid
-    const profileData = {
-      ...req.body,
-      userId,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    }
+    const allowedData = sanitizeProfilePayload(req.body)
+    const profileData = await upsertUserProfile(userId, allowedData)
 
-    await db.collection('users').doc(userId).set(profileData, { merge: true })
-    
     res.status(201).json({
       message: 'Profile created successfully',
       profile: profileData
     })
   } catch (error) {
-    console.error('Create profile error:', error)
+    if (error instanceof ProfileValidationError) {
+      return res.status(400).json({ error: error.message })
+    }
+    logger.error({ err: error?.message }, 'Create profile error')
     res.status(500).json({ error: 'Failed to create profile' })
   }
 }
@@ -33,7 +48,7 @@ export const getProfile = async (req, res) => {
 
     res.json(doc.data())
   } catch (error) {
-    console.error('Get profile error:', error)
+    logger.error({ err: error?.message }, 'Get profile error')
     res.status(500).json({ error: 'Failed to get profile' })
   }
 }
@@ -41,19 +56,18 @@ export const getProfile = async (req, res) => {
 export const updateProfile = async (req, res) => {
   try {
     const userId = req.user.uid
-    const updates = {
-      ...req.body,
-      updatedAt: new Date().toISOString()
-    }
+    const allowedData = sanitizeProfilePayload(req.body)
+    const updates = await upsertUserProfile(userId, allowedData)
 
-    await db.collection('users').doc(userId).update(updates)
-    
     res.json({
       message: 'Profile updated successfully',
       profile: updates
     })
   } catch (error) {
-    console.error('Update profile error:', error)
+    if (error instanceof ProfileValidationError) {
+      return res.status(400).json({ error: error.message })
+    }
+    logger.error({ err: error?.message }, 'Update profile error')
     res.status(500).json({ error: 'Failed to update profile' })
   }
 }

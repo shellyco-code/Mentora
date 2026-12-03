@@ -1,6 +1,26 @@
 import { storage, db } from '../config/firebaseConfig.js'
 import aiService from '../services/aiService.js'
 import pdfParse from 'pdf-parse'
+import logger from '../utils/logger.js'
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_RESUME_AI_CHARS = 12000
+
+const getFreshSignedUrl = async (resumePath) => {
+  if (!resumePath) return null
+  try {
+    const bucket = storage.bucket()
+    const file = bucket.file(resumePath)
+    const [signedUrl] = await file.getSignedUrl({
+      action: 'read',
+      expires: Date.now() + SEVEN_DAYS_MS
+    })
+    return signedUrl
+  } catch (err) {
+    logger.warn({ err: err?.message }, 'Could not generate signed URL')
+    return null
+  }
+}
 
 export const uploadResume = async (req, res) => {
   try {
@@ -11,6 +31,10 @@ export const uploadResume = async (req, res) => {
       return res.status(400).json({ error: 'No file uploaded' })
     }
 
+    if (!file.buffer || file.buffer.subarray(0, 5).toString('utf8') !== '%PDF-') {
+      return res.status(400).json({ error: 'Invalid PDF file.' })
+    }
+
     // File Parsing: Extracting raw text from the uploaded PDF buffer using pdf-parse library
     let resumeText = ''
     try {
@@ -18,53 +42,53 @@ export const uploadResume = async (req, res) => {
       if (pdfData.numpages > 5) {
         return res.status(400).json({ error: 'Resume exceeds maximum length of 5 pages. Please upload a shorter resume.' })
       }
-      resumeText = pdfData.text
+      resumeText = (pdfData.text || '').trim()
     } catch (pdfErr) {
-      if (pdfErr.message.includes('Resume exceeds maximum length')) {
-        return res.status(400).json({ error: pdfErr.message })
-      }
-      console.warn('PDF parse warning:', pdfErr.message)
+      return res.status(400).json({ error: 'Could not read text from this PDF. It may be corrupted or a scanned image.' })
     }
 
+    if (!resumeText) {
+      return res.status(400).json({ error: 'Could not read text from this PDF. It may be a scanned image.' })
+    }
+
+    const safeFileName = (file.originalname || 'resume.pdf').replace(/[^a-zA-Z0-9._-]/g, '_')
     let url = null
     let fileName = null
 
     // Cloud Storage: Uploading the physical file to Firebase Storage bucket for persistence
     try {
       const bucket = storage.bucket()
-      fileName = `resumes/${userId}/${Date.now()}_${file.originalname}`
+      fileName = `resumes/${userId}/${Date.now()}_${safeFileName}`
       const fileUpload = bucket.file(fileName)
 
       await fileUpload.save(file.buffer, {
         metadata: { contentType: file.mimetype }
       })
 
-      // Signed URL: Generating a temporary secure link to access the private file from frontend
       const [signedUrl] = await fileUpload.getSignedUrl({
         action: 'read',
-        expires: '03-01-2500'
+        expires: Date.now() + SEVEN_DAYS_MS
       })
       url = signedUrl
     } catch (storageErr) {
-      console.warn('Storage upload skipped (check FIREBASE_STORAGE_BUCKET):', storageErr.message)
+      logger.warn({ err: storageErr?.message }, 'Storage upload skipped (check FIREBASE_STORAGE_BUCKET)')
     }
 
-    // Always save to Firestore
+    // Store storage path only (not permanent signed URLs)
     await db.collection('users').doc(userId).set({
-      resumeUrl: url || '',
       resumePath: fileName || '',
       resumeText,
-      resumeFileName: file.originalname,
+      resumeFileName: safeFileName,
       resumeUploadedAt: new Date().toISOString()
     }, { merge: true })
 
     res.json({
       message: 'Resume uploaded successfully',
       url,
-      fileName: file.originalname
+      fileName: safeFileName
     })
   } catch (error) {
-    console.error('Upload resume error:', error)
+    logger.error({ err: error?.message }, 'Upload resume error')
     res.status(500).json({ error: error.message || 'Failed to upload resume' })
   }
 }
@@ -91,30 +115,23 @@ export const analyzeResume = async (req, res) => {
         const pdfData = await pdfParse(buffer)
         resumeText = pdfData.text
       } catch (storageErr) {
-        console.warn('Could not download from storage:', storageErr.message)
+        logger.warn({ err: storageErr?.message }, 'Could not download resume from storage')
       }
     }
 
-    if (!resumeText) {
+    if (!resumeText || !resumeText.trim()) {
       return res.status(400).json({ error: 'No resume text found. Please upload your resume first.' })
     }
 
+    const truncatedResumeText = resumeText.slice(0, MAX_RESUME_AI_CHARS)
+
     // AI Orchestration: Sending the extracted resume text and profile to the AI service for analysis
-    let analysis;
+    let analysis
     try {
-      analysis = await aiService.analyzeResume(resumeText, userData)
+      analysis = await aiService.analyzeResume(truncatedResumeText, userData)
     } catch (aiError) {
-      console.warn('AI Analysis failed, using emergency mock fallback:', aiError.message)
-      analysis = {
-        summary: "Highly motivated developer with strong fundamentals in React and Node.js. Demonstrated ability to build full-stack applications and integrate external APIs effectively.",
-        skills: ["JavaScript", "React", "Node.js", "Express", "Firebase", "Tailwind CSS"],
-        skillGaps: ["Docker", "Kubernetes", "Redis", "System Design"],
-        recommendations: [
-          "Deepen knowledge of containerization using Docker.",
-          "Learn advanced system design patterns for scalable architectures.",
-          "Implement Redis for efficient caching in future projects."
-        ]
-      }
+      logger.error({ err: aiError?.message }, 'Resume AI analysis failed')
+      return res.status(503).json({ error: 'AI analysis is temporarily unavailable. Please try again.' })
     }
 
     // Atomic Update: Saving the AI results into the user's document in Firestore
@@ -125,18 +142,8 @@ export const analyzeResume = async (req, res) => {
 
     res.json(analysis)
   } catch (error) {
-    console.error('Analyze resume error:', error)
-    // Even if everything fails, return mock data so the presentation UI never breaks
-    res.json({
-      summary: "Highly motivated developer with strong fundamentals in React and Node.js. Demonstrated ability to build full-stack applications and integrate external APIs effectively.",
-      skills: ["JavaScript", "React", "Node.js", "Express", "Firebase", "Tailwind CSS"],
-      skillGaps: ["Docker", "Kubernetes", "Redis", "System Design"],
-      recommendations: [
-        "Deepen knowledge of containerization using Docker.",
-        "Learn advanced system design patterns for scalable architectures.",
-        "Implement Redis for efficient caching in future projects."
-      ]
-    })
+    logger.error({ err: error?.message }, 'Analyze resume error')
+    res.status(500).json({ error: 'Failed to analyze resume' })
   }
 }
 
@@ -155,14 +162,17 @@ export const getAnalysis = async (req, res) => {
       return res.status(404).json({ error: 'No analysis found' })
     }
 
+    const resumeUrl = await getFreshSignedUrl(userData.resumePath)
+
     res.json({
       analysis: userData.resumeAnalysis,
       fileName: userData.resumeFileName || 'Resume',
+      resumeUrl,
       uploadedAt: userData.resumeUploadedAt,
       analyzedAt: userData.analyzedAt
     })
   } catch (error) {
-    console.error('Get analysis error:', error)
+    logger.error({ err: error?.message }, 'Get resume analysis error')
     res.status(500).json({ error: error.message || 'Failed to get analysis' })
   }
 }

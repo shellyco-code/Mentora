@@ -1,5 +1,8 @@
 import { db } from '../config/firebaseConfig.js'
 import aiService from '../services/aiService.js'
+import { getLatestQuizResult, getLatestRoadmapDoc } from '../utils/firestoreHelpers.js'
+import { calculateStreak } from '../utils/progressHelpers.js'
+import logger from '../utils/logger.js'
 
 export const getProgress = async (req, res) => {
   try {
@@ -13,32 +16,23 @@ export const getProgress = async (req, res) => {
         completedTasks: 0,
         totalTasks: 0,
         skillScore: 0,
-        streak: 0,
         dailyTasks: [],
+        activityDates: [],
         recentActivities: []
       }
       await db.collection('progress').doc(userId).set(initialProgress)
-      return res.json(initialProgress)
+      return res.json({ ...initialProgress, streak: 0 })
     }
 
-    // Calculate a "real" streak based on days since account creation
-    const userDoc = await db.collection('users').doc(userId).get()
-    const userData = userDoc.data()
-    let streak = 0
-    if (userData && userData.createdAt) {
-      const createdDate = new Date(userData.createdAt)
-      const diffTime = Math.abs(new Date() - createdDate)
-      streak = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
-    }
+    const data = progressDoc.data()
+    const streak = calculateStreak(data.activityDates || [])
 
-    res.json({ ...progressDoc.data(), streak })
+    res.json({ ...data, streak })
   } catch (error) {
-    console.error('Get progress error:', error)
+    logger.error({ err: error?.message }, 'Get progress error')
     res.status(500).json({ error: 'Failed to get progress' })
   }
 }
-
-const MAX_RETRIES = 3
 
 export const generateDailyTasks = async (req, res) => {
   try {
@@ -51,110 +45,110 @@ export const generateDailyTasks = async (req, res) => {
     }
     const profile = userDoc.data()
 
-    // Fetch latest quiz result — no orderBy to avoid index requirement
-    let quizResults = null
-    const quizSnap = await db.collection('quizResults')
-      .where('userId', '==', userId)
-      .limit(1)
-      .get()
-    if (!quizSnap.empty) {
-      const doc = quizSnap.docs[0].data()
-      quizResults = doc.results || doc
-    }
+    // Fetch latest quiz result — sorted in memory to avoid composite index requirement
+    const latestQuiz = await getLatestQuizResult(userId)
+    const quizResults = latestQuiz ? (latestQuiz.results || latestQuiz) : null
 
-    // Fetch roadmap
-    let roadmap = null
-    const roadmapSnap = await db.collection('roadmaps')
-      .where('userId', '==', userId)
-      .limit(1)
-      .get()
-    if (!roadmapSnap.empty) roadmap = roadmapSnap.docs[0].data()
+    // Fetch latest roadmap
+    const latestRoadmap = await getLatestRoadmapDoc(userId)
+    const roadmap = latestRoadmap ? latestRoadmap.data : null
 
     let skillGaps = []
     if (profile.resumeAnalysis && profile.resumeAnalysis.skillGaps) {
       skillGaps = profile.resumeAnalysis.skillGaps
     }
 
-    // Retry Logic: Attempts the request multiple times to handle transient AI failures (Resiliency)
-    let lastError = null
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        const result = await aiService.generateDailyTasks(profile, quizResults, roadmap, skillGaps)
-        // Debugging: Logging object keys to verify AI response structure
-        console.log(`Tasks attempt ${attempt} raw result keys:`, Object.keys(result || {}))
-        const tasks = result?.tasks
+    // Fetch existing progress doc to preserve activityDates, recentActivities, and skillScore
+    const existingProgressDoc = await db.collection('progress').doc(userId).get()
+    const existingProgress = existingProgressDoc.exists ? existingProgressDoc.data() : {}
+    const resolvedSkillScore = quizResults?.score ?? existingProgress.skillScore ?? 0
 
-        if (Array.isArray(tasks) && tasks.length > 0) {
-          // Data Normalization: Ensures every task has a consistent structure with default values
-          const normalizedTasks = tasks.map((t, i) => ({
-            id: t.id || `t${i + 1}`,
-            title: t.title || `Task ${i + 1}`,
-            description: t.description || '',
-            type: t.type || 'Learning',
-            duration: t.duration || '30 min',
-            priority: t.priority || 'medium',
-            completed: t.completed || false
-          }))
+    try {
+      const result = await aiService.generateDailyTasks(profile, quizResults, roadmap, skillGaps)
+      const tasks = result.tasks
 
-          // Calculate stats
-          const completedCount = normalizedTasks.filter(t => t.completed).length
-          const overallProgress = normalizedTasks.length > 0 ? Math.round((completedCount / normalizedTasks.length) * 100) : 0
+      const normalizedTasks = tasks.map((t, i) => ({
+        id: t.id || `t${i + 1}`,
+        title: t.title || `Task ${i + 1}`,
+        description: t.description || '',
+        type: t.type || 'Learning',
+        duration: t.duration || '30 min',
+        priority: t.priority || 'medium',
+        completed: t.completed || false
+      }))
 
-          // Save to Firestore
-          const progressData = {
-            userId,
-            dailyTasks: normalizedTasks,
-            totalTasks: normalizedTasks.length,
-            completedTasks: completedCount,
-            overallProgress,
-            skillScore: quizResults?.score || 0,
-            streak: 0,
-            generatedAt: new Date().toISOString(),
-            recentActivities: []
-          }
+      const completedCount = normalizedTasks.filter(t => t.completed).length
+      const overallProgress = normalizedTasks.length > 0 ? Math.round((completedCount / normalizedTasks.length) * 100) : 0
 
-          await db.collection('progress').doc(userId).set(progressData)
-          return res.json(progressData)
-        }
-
-        console.warn(`Tasks attempt ${attempt}/${MAX_RETRIES}: AI returned invalid tasks (got ${tasks?.length ?? 'none'})`, JSON.stringify(result)?.slice(0, 300))
-        lastError = new Error('AI returned empty or invalid tasks array')
-      } catch (err) {
-        console.warn(`Tasks attempt ${attempt}/${MAX_RETRIES} failed:`, err?.message)
-        lastError = err
+      const progressData = {
+        userId,
+        dailyTasks: normalizedTasks,
+        totalTasks: normalizedTasks.length,
+        completedTasks: completedCount,
+        overallProgress,
+        skillScore: resolvedSkillScore,
+        generatedAt: new Date().toISOString(),
+        ...(existingProgressDoc.exists ? {} : { activityDates: [], recentActivities: [] })
       }
+
+      await db.collection('progress').doc(userId).set(progressData, { merge: true })
+      const activityDates = existingProgress.activityDates || []
+      const recentActivities = existingProgress.recentActivities || []
+      return res.json({
+        ...progressData,
+        activityDates,
+        recentActivities,
+        streak: calculateStreak(activityDates)
+      })
+    } catch (err) {
+      logger.warn({ err: err?.message }, 'Generate daily tasks AI failed; returning fallback sample')
     }
 
-    // All retries exhausted - Emergency Dynamic Fallback
-    console.error('Generate daily tasks error: all retries failed. Using dynamic fallback.')
-    
+    // Return dynamic sample plan without saving to Firestore
+
     const career = profile.targetCareer || 'Software Development'
-    const skills = userData?.resumeAnalysis?.skillGaps || profile.skills?.split(',') || ['Fundamentals', 'Projects', 'Concepts']
-    
-    const mockTasks = [
-      { id: 't1', title: `Review ${skills[0]} Fundamentals`, description: `Deep dive into the core concepts of ${skills[0]} for a ${career} role.`, type: 'Learning', duration: '45 min', priority: 'high', completed: false },
-      { id: 't2', title: `Build a ${skills[1] || 'Simple'} Feature`, description: `Implement a practical feature using ${skills[1] || 'standard tools'} in your tech stack.`, type: 'Practice', duration: '60 min', priority: 'high', completed: false },
-      { id: 't3', title: `Read ${career} Best Practices`, description: `Study industry-standard documentation and design patterns for ${career}.`, type: 'Reading', duration: '30 min', priority: 'medium', completed: false },
-      { id: 't4', title: `${skills[2] || 'Advanced'} Layout Challenge`, description: `Solve a complex implementation problem involving ${skills[2] || 'advanced logic'}.`, type: 'Practice', duration: '45 min', priority: 'medium', completed: false },
-      { id: 't5', title: 'Project Documentation', description: 'Update your portfolio project with clear technical documentation.', type: 'Project', duration: '60 min', priority: 'high', completed: false },
-      { id: 't6', title: 'Git Workflow Exercise', description: 'Practice professional version control workflows used in tech teams.', type: 'Practice', duration: '30 min', priority: 'low', completed: false },
-      { id: 't7', title: `System Architecture: ${career}`, description: `Understand how scalable ${career} applications are architected.`, type: 'Learning', duration: '45 min', priority: 'medium', completed: false }
+    const candidateSkills =
+      Array.isArray(profile.resumeAnalysis?.skillGaps) && profile.resumeAnalysis.skillGaps.length > 0
+        ? profile.resumeAnalysis.skillGaps
+        : Array.isArray(profile.skillsList) && profile.skillsList.length > 0
+          ? profile.skillsList
+          : typeof profile.skills === 'string'
+            ? profile.skills.split(',').map(s => s.trim()).filter(Boolean)
+            : []
+    const cleanedSkills = candidateSkills.map(s => String(s).trim()).filter(Boolean)
+    const fallbackSkills = ['Core Fundamentals', 'Applied Practice', 'System Concepts']
+    const skills = [
+      cleanedSkills[0] || fallbackSkills[0],
+      cleanedSkills[1] || fallbackSkills[1],
+      cleanedSkills[2] || fallbackSkills[2]
     ]
-    const mockProgress = {
+
+    const fallbackTasks = [
+      { id: 't1', title: `Review ${skills[0]} Fundamentals`, description: `Deep dive into the core concepts of ${skills[0]} for a ${career} role.`, type: 'Learning', duration: '45 min', priority: 'high', completed: false },
+      { id: 't2', title: `Practice ${skills[1]} Implementation`, description: `Build a small focused exercise applying ${skills[1]} in ${career}.`, type: 'Practice', duration: '60 min', priority: 'high', completed: false },
+      { id: 't3', title: `Read ${career} Best Practices`, description: `Study industry-standard documentation and patterns for ${career}.`, type: 'Reading', duration: '30 min', priority: 'medium', completed: false },
+      { id: 't4', title: `${skills[2]} Problem Solving`, description: `Work through practical scenarios involving ${skills[2]}.`, type: 'Practice', duration: '45 min', priority: 'medium', completed: false },
+      { id: 't5', title: `${career} Project Documentation`, description: 'Update a portfolio project with clear architecture notes and README.', type: 'Project', duration: '60 min', priority: 'high', completed: false },
+      { id: 't6', title: 'Code Review & Refactoring', description: 'Review recent work and improve clarity, edge-case handling, and tests.', type: 'Practice', duration: '30 min', priority: 'low', completed: false },
+      { id: 't7', title: `${career} System Architecture`, description: `Study how production ${career} workflows are designed and scaled.`, type: 'Learning', duration: '45 min', priority: 'medium', completed: false }
+    ]
+    const activityDates = existingProgress.activityDates || []
+    const recentActivities = existingProgress.recentActivities || []
+    return res.json({
       userId,
-      dailyTasks: mockTasks,
-      totalTasks: mockTasks.length,
+      dailyTasks: fallbackTasks,
+      totalTasks: fallbackTasks.length,
       completedTasks: 0,
       overallProgress: 0,
-      skillScore: quizResults?.score || 0,
-      streak: 0,
+      skillScore: resolvedSkillScore,
       generatedAt: new Date().toISOString(),
-      recentActivities: []
-    }
-    try { await db.collection('progress').doc(userId).set(mockProgress) } catch(e) { console.warn('Could not save mock progress:', e.message) }
-    res.json(mockProgress)
+      activityDates,
+      recentActivities,
+      streak: calculateStreak(activityDates),
+      isFallback: true
+    })
   } catch (error) {
-    console.error('Generate daily tasks error:', error.message || error)
+    logger.error({ err: error?.message }, 'Generate daily tasks error')
     res.status(500).json({ error: 'Failed to generate tasks. Please try again later.' })
   }
 }
@@ -164,13 +158,23 @@ export const updateTaskProgress = async (req, res) => {
     const userId = req.user.uid
     const { taskId, completed } = req.body
 
+    if (typeof taskId !== 'string' || !taskId.trim() || typeof completed !== 'boolean') {
+      return res.status(400).json({ error: 'taskId (string) and completed (boolean) are required' })
+    }
+
     const progressDoc = await db.collection('progress').doc(userId).get()
     if (!progressDoc.exists) {
       return res.status(404).json({ error: 'Progress not found' })
     }
     const progressData = progressDoc.data()
+    const existingTasks = Array.isArray(progressData.dailyTasks) ? progressData.dailyTasks : []
+    const targetTask = existingTasks.find(t => t.id === taskId)
 
-    const updatedTasks = progressData.dailyTasks.map(task =>
+    if (!targetTask) {
+      return res.status(404).json({ error: 'Task not found' })
+    }
+
+    const updatedTasks = existingTasks.map(task =>
       task.id === taskId ? { ...task, completed } : task
     )
 
@@ -179,16 +183,39 @@ export const updateTaskProgress = async (req, res) => {
       ? Math.round((completedCount / updatedTasks.length) * 100)
       : 0
 
-    await db.collection('progress').doc(userId).update({
+    const now = new Date().toISOString()
+    const today = now.slice(0, 10)
+    const activityDates = Array.isArray(progressData.activityDates) ? [...progressData.activityDates] : []
+    let recentActivities = Array.isArray(progressData.recentActivities) ? [...progressData.recentActivities] : []
+
+    if (completed) {
+      if (!activityDates.includes(today)) {
+        activityDates.push(today)
+      }
+      recentActivities = [
+        { type: 'task_completed', title: targetTask.title, at: now },
+        ...recentActivities
+      ].slice(0, 20)
+    }
+
+    const updatePayload = {
       dailyTasks: updatedTasks,
       completedTasks: completedCount,
       overallProgress,
-      updatedAt: new Date().toISOString()
-    })
+      activityDates,
+      recentActivities,
+      updatedAt: now
+    }
 
-    res.json({ message: 'Progress updated successfully' })
+    await db.collection('progress').doc(userId).update(updatePayload)
+
+    res.json({
+      ...progressData,
+      ...updatePayload,
+      streak: calculateStreak(activityDates)
+    })
   } catch (error) {
-    console.error('Update progress error:', error)
+    logger.error({ err: error?.message }, 'Update progress error')
     res.status(500).json({ error: 'Failed to update progress' })
   }
 }

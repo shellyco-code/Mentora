@@ -1,5 +1,86 @@
 import { db } from '../config/firebaseConfig.js'
 import aiService from '../services/aiService.js'
+import { getLatestQuizResult, getLatestRoadmapDoc } from '../utils/firestoreHelpers.js'
+import logger from '../utils/logger.js'
+
+const buildFallbackRoadmap = (userData) => {
+  const career = userData.targetCareer || 'Target Role'
+  const candidateSkills = [
+    ...(Array.isArray(userData.resumeAnalysis?.skillGaps) ? userData.resumeAnalysis.skillGaps : []),
+    ...(Array.isArray(userData.skillsList) ? userData.skillsList : []),
+    ...(typeof userData.skills === 'string'
+      ? userData.skills.split(',').map(s => s.trim()).filter(Boolean)
+      : [])
+  ]
+  const uniqueSkills = Array.from(new Set(candidateSkills.map(s => String(s).trim()).filter(Boolean)))
+  const s1 = uniqueSkills[0] || `${career} Fundamentals`
+  const s2 = uniqueSkills[1] || `${career} Tooling`
+  const s3 = uniqueSkills[2] || `${career} Architecture`
+
+  const searchLink = (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`
+
+  return {
+    title: `Career Roadmap for ${career}`,
+    description: `A structured 6-month sample plan tailored to ${career} while AI generation is unavailable.`,
+    isFallback: true,
+    phases: [
+      {
+        title: `Phase 1: ${s1} & Core Foundations`,
+        duration: 'Month 1-2',
+        tasks: [
+          {
+            title: `Master ${s1}`,
+            description: `Build a solid foundation in ${s1} required for ${career}.`,
+            completed: false,
+            resources: [{ name: `${s1} Guide`, url: searchLink(`${s1} official documentation tutorial`) }]
+          },
+          {
+            title: `${career} Core Principles`,
+            description: `Study essential concepts, workflows, and terminology for ${career}.`,
+            completed: false,
+            resources: [{ name: `${career} Fundamentals`, url: searchLink(`${career} roadmap fundamentals`) }]
+          }
+        ]
+      },
+      {
+        title: `Phase 2: Applied ${s2} & Projects`,
+        duration: 'Month 3-4',
+        tasks: [
+          {
+            title: `Build with ${s2}`,
+            description: `Apply ${s2} in hands-on exercises and small deliverables.`,
+            completed: false,
+            resources: [{ name: `${s2} Practice`, url: searchLink(`${s2} hands on tutorial`) }]
+          },
+          {
+            title: `Intermediate ${career} Project`,
+            description: `Create an end-to-end project demonstrating practical ${career} skills.`,
+            completed: false,
+            resources: [{ name: `${career} Project Ideas`, url: searchLink(`${career} portfolio project ideas`) }]
+          }
+        ]
+      },
+      {
+        title: `Phase 3: ${s3} & Job Readiness`,
+        duration: 'Month 5-6',
+        tasks: [
+          {
+            title: `Deep Dive into ${s3}`,
+            description: `Strengthen production readiness, testing, and optimization around ${s3}.`,
+            completed: false,
+            resources: [{ name: `${s3} Best Practices`, url: searchLink(`${s3} best practices`) }]
+          },
+          {
+            title: `${career} Interview Prep`,
+            description: `Review real-world case studies and mock interview questions for ${career}.`,
+            completed: false,
+            resources: [{ name: `${career} Interview Guide`, url: searchLink(`${career} interview preparation`) }]
+          }
+        ]
+      }
+    ]
+  }
+}
 
 export const generateRoadmap = async (req, res) => {
   try {
@@ -17,71 +98,20 @@ export const generateRoadmap = async (req, res) => {
       return res.status(400).json({ error: 'Please set your target career in profile first.' })
     }
 
-    const quizSnap = await db.collection('quizResults')
-      .where('userId', '==', userId)
-      .limit(1)
-      .get()
-
-    let quizData = null
-    if (!quizSnap.empty) {
-      const doc = quizSnap.docs[0].data()
-      quizData = doc.results || doc
-    }
+    const latestQuiz = await getLatestQuizResult(userId)
+    const quizData = latestQuiz ? (latestQuiz.results || latestQuiz) : null
 
     let skillGaps = []
     if (userData.resumeAnalysis && userData.resumeAnalysis.skillGaps) {
       skillGaps = userData.resumeAnalysis.skillGaps
     }
 
-    let roadmap;
+    let roadmap
     try {
-      // Race the AI call against a 10-second timeout for the presentation
-      const aiPromise = aiService.generateRoadmap(userData, quizData, skillGaps)
-      const timeoutPromise = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('AI Generation Timeout')), 10000)
-      )
-      
-      roadmap = await Promise.race([aiPromise, timeoutPromise])
-      
-      // Check if AI actually returned a valid roadmap structure
-      if (!roadmap || !roadmap.phases || !Array.isArray(roadmap.phases) || roadmap.phases.length === 0) {
-        throw new Error('AI returned empty or invalid roadmap structure')
-      }
+      roadmap = await aiService.generateRoadmap(userData, quizData, skillGaps)
     } catch (aiError) {
-      console.warn('Roadmap AI generation failed or timed out, using emergency mock fallback:', aiError.message)
-      roadmap = {
-        title: `Career Roadmap for ${userData.targetCareer || 'Software Developer'}`,
-        description: "A comprehensive 6-month plan to master the skills required for your target role.",
-        phases: [
-          { 
-            title: "Phase 1: Core Fundamentals", 
-            duration: "Month 1-2", 
-            tasks: [
-              { title: "Master JavaScript ES6+", description: "Deep dive into closures, promises, and async/await.", resources: [{name: "MDN: JavaScript", url: "https://developer.mozilla.org/en-US/docs/Web/JavaScript"}, {name: "freeCodeCamp JS", url: "https://www.freecodecamp.org/learn/javascript-algorithms-and-data-structures/"}] },
-              { title: "React Hooks & State", description: "Master useState, useEffect, and custom hooks.", resources: [{name: "React Docs", url: "https://react.dev/reference/react"}, {name: "WebDevSimplified React", url: "https://www.youtube.com/watch?v=hQAHSlTtcmY"}] },
-              { title: "CSS Mastery", description: "Learn Flexbox, Grid, and responsive design patterns.", resources: [{name: "CSS Tricks: Flexbox", url: "https://css-tricks.com/snippets/css/a-guide-to-flexbox/"}, {name: "MDN: Grid", url: "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_grid_layout"}] }
-            ] 
-          },
-          { 
-            title: "Phase 2: Backend & APIs", 
-            duration: "Month 3-4", 
-            tasks: [
-              { title: "Node.js & Express", description: "Build scalable server-side applications.", resources: [{name: "Node.js Docs", url: "https://nodejs.org/en/docs/"}, {name: "Express Routing", url: "https://expressjs.com/en/guide/routing.html"}] },
-              { title: "Database Integration", description: "Connect and query MongoDB or Firebase Firestore.", resources: [{name: "MongoDB University", url: "https://learn.mongodb.com/"}, {name: "Firebase Docs", url: "https://firebase.google.com/docs/firestore"}] },
-              { title: "RESTful API Design", description: "Implement secure and efficient API endpoints.", resources: [{name: "REST API Best Practices", url: "https://stackoverflow.blog/2020/03/02/best-practices-for-rest-api-design/"}] }
-            ] 
-          },
-          { 
-            title: "Phase 3: Deployment & Scale", 
-            duration: "Month 5-6", 
-            tasks: [
-              { title: "Docker & Containerization", description: "Learn to containerize and deploy applications.", resources: [{name: "Docker Getting Started", url: "https://docs.docker.com/get-started/"}] },
-              { title: "System Design", description: "Understand load balancing, caching, and scalability.", resources: [{name: "System Design Primer", url: "https://github.com/donnemartin/system-design-primer"}] },
-              { title: "Portfolio Project", description: "Build and deploy a complex full-stack application.", resources: [{name: "Vercel Deployment", url: "https://vercel.com/docs"}] }
-            ] 
-          }
-        ]
-      }
+      logger.warn({ err: aiError?.message }, 'Roadmap AI generation failed or timed out, returning sample plan')
+      return res.json(buildFallbackRoadmap(userData))
     }
 
     const roadmapDoc = {
@@ -90,60 +120,78 @@ export const generateRoadmap = async (req, res) => {
       createdAt: new Date().toISOString()
     }
 
-    const existingSnap = await db.collection('roadmaps').where('userId', '==', userId).limit(1).get();
-    if (!existingSnap.empty) {
-      await db.collection('roadmaps').doc(existingSnap.docs[0].id).update(roadmapDoc);
+    const existingRoadmap = await getLatestRoadmapDoc(userId)
+    if (existingRoadmap) {
+      await db.collection('roadmaps').doc(existingRoadmap.id).set(roadmapDoc)
     } else {
-      await db.collection('roadmaps').add(roadmapDoc);
+      await db.collection('roadmaps').add(roadmapDoc)
     }
 
     res.json(roadmapDoc)
   } catch (error) {
-    console.error('Generate roadmap error:', error.message || error)
-    // Even if Firestore save fails, return a mock roadmap so the UI never breaks
-    res.json({
-      title: 'Career Roadmap for Software Developer',
-      description: 'A comprehensive 6-month plan to master the skills required for your target role.',
-      phases: [
-        { title: 'Phase 1: Core Fundamentals', duration: 'Month 1-2', tasks: [
-          { title: 'Master JavaScript ES6+', description: 'Deep dive into closures, promises, and async/await.', resources: [{name: "MDN: JavaScript", url: "https://developer.mozilla.org/en-US/docs/Web/JavaScript"}, {name: "freeCodeCamp JS", url: "https://www.freecodecamp.org/learn/javascript-algorithms-and-data-structures/"}] },
-          { title: 'React Hooks & State', description: 'Master useState, useEffect, and custom hooks.', resources: [{name: "React Docs", url: "https://react.dev/reference/react"}] },
-          { title: 'CSS Mastery', description: 'Learn Flexbox, Grid, and responsive design patterns.', resources: [{name: "CSS Tricks", url: "https://css-tricks.com/"}] }
-        ]},
-        { title: 'Phase 2: Backend & APIs', duration: 'Month 3-4', tasks: [
-          { title: 'Node.js & Express', description: 'Build scalable server-side applications.', resources: [{name: "Node.js Docs", url: "https://nodejs.org/en/docs/"}] },
-          { title: 'Database Integration', description: 'Connect and query MongoDB or Firebase Firestore.', resources: [{name: "Firebase Docs", url: "https://firebase.google.com/docs/firestore"}] },
-          { title: 'RESTful API Design', description: 'Implement secure and efficient API endpoints.', resources: [{name: "REST API Best Practices", url: "https://stackoverflow.blog/2020/03/02/best-practices-for-rest-api-design/"}] }
-        ]},
-        { title: 'Phase 3: Deployment & Scale', duration: 'Month 5-6', tasks: [
-          { title: 'Docker & Containerization', description: 'Learn to containerize and deploy applications.', resources: [{name: "Docker Docs", url: "https://docs.docker.com/"}] },
-          { title: 'System Design', description: 'Understand load balancing, caching, and scalability.', resources: [{name: "System Design Primer", url: "https://github.com/donnemartin/system-design-primer"}] },
-          { title: 'Portfolio Project', description: 'Build and deploy a complex full-stack application.', resources: [{name: "Vercel Docs", url: "https://vercel.com/docs"}] }
-        ]}
-      ]
-    })
+    logger.error({ err: error?.message }, 'Generate roadmap error')
+    res.status(500).json({ error: 'Failed to generate roadmap' })
   }
 }
 
 export const getRoadmap = async (req, res) => {
   try {
     const userId = req.user.uid
+    const latestRoadmap = await getLatestRoadmapDoc(userId)
 
-    const roadmapQuery = await db.collection('roadmaps')
-      .where('userId', '==', userId)
-      .get()
-
-    if (roadmapQuery.empty) {
+    if (!latestRoadmap) {
       return res.status(404).json({ error: 'No roadmap found' })
     }
 
-    // Since we don't have an index for orderBy, sort in memory to get the absolute latest one
-    const roadmaps = roadmapQuery.docs.map(doc => doc.data())
-    roadmaps.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-    
-    res.json(roadmaps[0])
+    res.json(latestRoadmap.data)
   } catch (error) {
-    console.error('Get roadmap error:', error)
+    logger.error({ err: error?.message }, 'Get roadmap error')
     res.status(500).json({ error: 'Failed to get roadmap' })
+  }
+}
+
+export const updateRoadmapTask = async (req, res) => {
+  try {
+    const userId = req.user.uid
+    const { phaseIndex, taskIndex, completed } = req.body
+
+    if (!Number.isInteger(phaseIndex) || !Number.isInteger(taskIndex) || typeof completed !== 'boolean') {
+      return res.status(400).json({ error: 'phaseIndex (integer), taskIndex (integer), and completed (boolean) are required' })
+    }
+
+    const latestRoadmap = await getLatestRoadmapDoc(userId)
+    if (!latestRoadmap) {
+      return res.status(404).json({ error: 'No roadmap found' })
+    }
+
+    const roadmapData = latestRoadmap.data
+    const phases = Array.isArray(roadmapData.phases)
+      ? roadmapData.phases.map(phase => ({
+          ...phase,
+          tasks: Array.isArray(phase.tasks) ? phase.tasks.map(t => ({ ...t })) : []
+        }))
+      : []
+
+    if (
+      phaseIndex < 0 ||
+      phaseIndex >= phases.length ||
+      taskIndex < 0 ||
+      taskIndex >= phases[phaseIndex].tasks.length
+    ) {
+      return res.status(400).json({ error: 'Invalid phaseIndex or taskIndex' })
+    }
+
+    phases[phaseIndex].tasks[taskIndex].completed = completed
+    const updatedAt = new Date().toISOString()
+
+    await db.collection('roadmaps').doc(latestRoadmap.id).update({
+      phases,
+      updatedAt
+    })
+
+    res.json({ ...roadmapData, phases, updatedAt })
+  } catch (error) {
+    logger.error({ err: error?.message }, 'Update roadmap task error')
+    res.status(500).json({ error: 'Failed to update roadmap task' })
   }
 }

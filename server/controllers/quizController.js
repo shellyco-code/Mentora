@@ -1,7 +1,33 @@
 import { db } from '../config/firebaseConfig.js'
 import aiService from '../services/aiService.js'
+import { getLatestQuizResult } from '../utils/firestoreHelpers.js'
+import {
+  validateQuizQuestions,
+  gradeQuiz,
+  buildDeterministicQuizFeedback
+} from '../utils/quizHelpers.js'
+import logger from '../utils/logger.js'
 
-const MAX_RETRIES = 3
+const createQuizSessionAndRespond = async (res, { userId, career, difficulty, rawQuestions, note }) => {
+  const validatedQuestions = validateQuizQuestions(rawQuestions)
+  const sessionRef = await db.collection('quizSessions').add({
+    userId,
+    career,
+    difficulty,
+    questions: validatedQuestions,
+    createdAt: new Date().toISOString()
+  })
+
+  const clientQuestions = validatedQuestions.map(({ correctAnswer, ...rest }) => rest)
+  const payload = {
+    quizId: sessionRef.id,
+    questions: clientQuestions,
+    difficulty
+  }
+  if (note) payload.note = note
+
+  return res.json(payload)
+}
 
 export const getQuestions = async (req, res) => {
   try {
@@ -14,19 +40,16 @@ export const getQuestions = async (req, res) => {
     // Adaptive difficulty based on previous score
     let difficulty = 'intermediate'
     try {
-      const lastQuizSnap = await db.collection('quizResults')
-        .where('userId', '==', userId)
-        .limit(1)
-        .get()
+      const latestQuiz = await getLatestQuizResult(userId)
 
       // Adaptive Difficulty: Adjusting the quiz level based on the user's previous performance (Personalization)
-      if (!lastQuizSnap.empty) {
-        const lastScore = lastQuizSnap.docs[0].data()?.results?.score || 0
+      if (latestQuiz) {
+        const lastScore = latestQuiz.results?.score ?? latestQuiz.score ?? 0
         if (lastScore > 80) difficulty = 'advanced'
         else if (lastScore < 40) difficulty = 'beginner'
       }
     } catch (err) {
-      console.warn('Could not fetch last quiz score for difficulty:', err.message)
+      logger.warn({ err: err?.message }, 'Could not fetch last quiz score for difficulty')
     }
 
     let completedTasks = []
@@ -39,41 +62,23 @@ export const getQuestions = async (req, res) => {
         }
       }
     } catch (err) {
-      console.warn('Could not fetch completed tasks for quiz context:', err.message)
+      logger.warn({ err: err?.message }, 'Could not fetch completed tasks for quiz context')
     }
 
-    let lastError = null
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        const result = await aiService.generateQuizQuestions(career, difficulty, completedTasks)
-        console.log(`Quiz attempt ${attempt} raw result keys:`, Object.keys(result || {}))
-        const questions = result?.questions
-
-        // Validate the AI actually returned a usable questions array
-        if (Array.isArray(questions) && questions.length > 0) {
-          return res.json({ ...result, difficulty })
-        }
-
-        console.warn(`Quiz attempt ${attempt}/${MAX_RETRIES}: AI returned invalid questions (got ${questions?.length ?? 'none'})`, JSON.stringify(result)?.slice(0, 300))
-        lastError = new Error('AI returned empty or invalid questions array')
-      } catch (err) {
-        console.warn(`Quiz attempt ${attempt}/${MAX_RETRIES} failed:`, err?.message)
-        lastError = err
-      }
+    try {
+      const result = await aiService.generateQuizQuestions(career, difficulty, completedTasks)
+      return await createQuizSessionAndRespond(res, {
+        userId,
+        career,
+        difficulty,
+        rawQuestions: result.questions
+      })
+    } catch (aiErr) {
+      logger.error({ err: aiErr?.message }, 'AI quiz question generation failed')
+      return res.status(503).json({ error: 'AI quiz generation is temporarily unavailable. Please try again.' })
     }
-
-    // All retries exhausted - Emergency Mock Fallback for Presentation
-    console.error('Get questions error: all retries failed. Using mock fallback.')
-    const mockQuestions = [
-      { id: 'q1', question: 'What is the primary purpose of React Hooks?', options: ['Manage state in functional components', 'Directly manipulate the DOM', 'Handle CSS styling', 'Create database schemas'], correctAnswer: 'Manage state in functional components', topic: 'React' },
-      { id: 'q2', question: 'In Node.js, what does the "fs" module handle?', options: ['File System operations', 'Fast Security', 'Frontend Styling', 'Functional Storage'], correctAnswer: 'File System operations', topic: 'Node.js' },
-      { id: 'q3', question: 'Which of the following is a NoSQL database?', options: ['MongoDB', 'PostgreSQL', 'MySQL', 'SQLite'], correctAnswer: 'MongoDB', topic: 'Databases' },
-      { id: 'q4', question: 'What does CSS stand for?', options: ['Cascading Style Sheets', 'Creative Style Sheets', 'Computer Style Sheets', 'Colorful Style Sheets'], correctAnswer: 'Cascading Style Sheets', topic: 'CSS' },
-      { id: 'q5', question: 'What is the default port for an Express server?', options: ['3000', '8080', '5000', '443'], correctAnswer: '3000', topic: 'Express' }
-    ]
-    res.json({ questions: mockQuestions, difficulty, note: 'Mock Data' })
   } catch (error) {
-    console.error('Get questions error:', error?.message || error)
+    logger.error({ err: error?.message }, 'Get questions error')
     res.status(500).json({ error: error?.message || 'Failed to generate questions' })
   }
 }
@@ -81,53 +86,64 @@ export const getQuestions = async (req, res) => {
 export const submitQuiz = async (req, res) => {
   try {
     const userId = req.user.uid
-    const { answers, questions } = req.body
+    const { quizId, answers } = req.body
 
-    if (!answers || !questions) {
-      return res.status(400).json({ error: 'Answers and questions are required' })
+    if (!quizId || typeof quizId !== 'string') {
+      return res.status(400).json({ error: 'quizId is required' })
+    }
+    if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+      return res.status(400).json({ error: 'answers object is required' })
     }
 
-    let results = null
-    let lastError = null
-
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      try {
-        results = await aiService.evaluateQuizResults(questions, answers)
-        if (typeof results?.score === 'number') break
-        lastError = new Error('AI returned invalid evaluation format')
-        results = null
-      } catch (err) {
-        lastError = err
-      }
+    const sessionDoc = await db.collection('quizSessions').doc(quizId).get()
+    if (!sessionDoc.exists) {
+      return res.status(404).json({ error: 'Quiz session not found' })
     }
 
-    if (!results) {
-      console.warn('Submit quiz evaluation failed after retries. Using manual grading fallback.')
-      
-      // Calculate a real score manually based on questions/answers
-      let correctCount = 0
-      questions.forEach((q, i) => {
-        if (answers[i] === q.correctAnswer) correctCount++
+    const session = sessionDoc.data()
+    if (session.userId !== userId) {
+      return res.status(403).json({ error: 'Forbidden: quiz session belongs to another user' })
+    }
+
+    const { score, correctCount, total, topicStats, review } = gradeQuiz(session.questions, answers)
+
+    let aiFeedback = null
+    try {
+      aiFeedback = await aiService.evaluateQuizResults({
+        career: session.career,
+        difficulty: session.difficulty,
+        score,
+        correctCount,
+        total,
+        topicStats
       })
-      const manualScore = Math.round((correctCount / questions.length) * 100)
+    } catch (err) {
+      logger.warn({ err: err?.message }, 'Quiz feedback AI call failed, using deterministic feedback')
+      aiFeedback = null
+    }
 
-      results = {
-        score: manualScore,
-        feedback: manualScore >= 70 
-          ? "Great job! You have a solid understanding of the topics covered." 
-          : "Good effort! Keep practicing these concepts to improve your score.",
-        strengths: ["Manual Assessment"],
-        weaknesses: ["AI Feedback Unavailable"],
-        recommendations: ["Review the questions you missed to strengthen your knowledge."]
-      }
+    const deterministicFeedback = buildDeterministicQuizFeedback(topicStats, score)
+    const results = {
+      score,
+      correctCount,
+      total,
+      topicStats,
+      feedback: deterministicFeedback.feedback,
+      strengths: aiFeedback?.strengths || deterministicFeedback.strengths,
+      weaknesses: aiFeedback?.weaknesses || deterministicFeedback.weaknesses,
+      recommendations: aiFeedback?.recommendations || deterministicFeedback.recommendations
     }
 
     // Data Persistence: Storing the quiz attempt details in the 'quizResults' collection
     const quizResult = {
       userId,
-      questions,
+      quizId,
+      career: session.career,
+      difficulty: session.difficulty,
+      questions: session.questions,
       answers,
       results,
+      review,
       createdAt: new Date().toISOString()
     }
 
@@ -148,9 +164,9 @@ export const submitQuiz = async (req, res) => {
       updatedAt: new Date().toISOString()
     }, { merge: true })
 
-    res.json(results)
+    res.json({ ...results, review })
   } catch (error) {
-    console.error('Submit quiz error:', error)
+    logger.error({ err: error?.message }, 'Submit quiz error')
     res.status(500).json({ error: 'Failed to submit quiz' })
   }
 }
