@@ -1,118 +1,165 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useAuth } from '../context/AuthContext'
+import { Eye, EyeOff, Sun, Moon } from 'lucide-react'
+import { useAuth, getAuthErrorMessage } from '../context/AuthContext'
+import { useTheme } from '../context/ThemeContext'
 import MentoraLogo from '../components/MentoraLogo'
+import { Button, Card, Input } from '../components/ui'
 
 const Login = () => {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [fieldErrors, setFieldErrors] = useState({})
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const { login, loginWithGoogle, demoMode } = useAuth()
+  const { login, loginWithGoogle } = useAuth()
+  const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
+
+  const validate = () => {
+    const errs = {}
+    if (!email.trim()) errs.email = 'Email is required.'
+    if (!password) errs.password = 'Password is required.'
+    setFieldErrors(errs)
+    return Object.keys(errs).length === 0
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (loading || !validate()) return
     setError('')
     setLoading(true)
     try {
-      await login(email, password)
+      await login(email.trim(), password)
       navigate('/dashboard')
-    } catch {
-      setError(demoMode ? 'Demo mode: any credentials work.' : 'Invalid email or password.')
+    } catch (err) {
+      setError(getAuthErrorMessage(err, 'Invalid email or password.'))
     } finally {
       setLoading(false)
     }
   }
 
   const handleGoogle = async () => {
+    if (loading) return
     setError('')
     setLoading(true)
     try {
       await loginWithGoogle()
       navigate('/dashboard')
-    } catch {
-      setError('Google login failed.')
+    } catch (err) {
+      setError(getAuthErrorMessage(err, 'Google sign-in failed.'))
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <div className="min-h-screen bg-black flex items-center justify-center px-4">
-      {/* subtle grid bg */}
-      <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,.015)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.015)_1px,transparent_1px)] bg-[size:80px_80px] pointer-events-none" />
+    <div className="min-h-screen bg-canvas text-ink flex flex-col">
+      <header className="max-w-6xl w-full mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+        <Link to="/" className="flex items-center gap-2 text-ink">
+          <MentoraLogo className="h-6 w-6 text-accent" />
+          <span className="font-serif text-lg font-medium">Mentora</span>
+        </Link>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          className="w-11 h-11 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg text-muted hover:text-ink hover:bg-subtle transition-colors duration-150"
+        >
+          {theme === 'dark' ? <Sun className="w-[18px] h-[18px]" strokeWidth={1.75} /> : <Moon className="w-[18px] h-[18px]" strokeWidth={1.75} />}
+        </button>
+      </header>
 
-      <div className="relative w-full max-w-md">
-        {/* Logo */}
-        <div className="flex items-center justify-center gap-2 mb-8">
-          <MentoraLogo className="h-8 w-8" />
-          <span className="text-xl font-bold text-white">Mentora</span>
+      <main className="flex-1 flex items-center justify-center px-4 pb-12">
+        <div className="w-full max-w-[400px]">
+          <Card>
+            <h1 className="font-serif text-[28px] font-medium text-ink leading-tight">Log in</h1>
+            <p className="text-sm text-muted mt-1 mb-6">Continue to your career workspace</p>
+
+            {error && (
+              <div
+                role="alert"
+                className="mb-4 p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-sm"
+              >
+                {error}
+              </div>
+            )}
+
+            <Button
+              variant="secondary"
+              onClick={handleGoogle}
+              disabled={loading}
+              className="w-full mb-4"
+            >
+              Continue with Google
+            </Button>
+
+            <div className="relative my-5">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-line" />
+              </div>
+              <div className="relative flex justify-center text-xs">
+                <span className="px-2.5 bg-surface text-muted">or continue with email</span>
+              </div>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+              <Input
+                label="Email"
+                type="email"
+                autoComplete="email"
+                value={email}
+                error={fieldErrors.email}
+                onChange={(e) => {
+                  setEmail(e.target.value)
+                  if (fieldErrors.email) setFieldErrors(prev => ({ ...prev, email: '' }))
+                  if (error) setError('')
+                }}
+                placeholder="you@example.com"
+                required
+              />
+
+              <div className="relative">
+                <Input
+                  label="Password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  error={fieldErrors.password}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    if (fieldErrors.password) setFieldErrors(prev => ({ ...prev, password: '' }))
+                    if (error) setError('')
+                  }}
+                  placeholder="Enter your password"
+                  className="pr-11"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(prev => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-0.5 top-[27px] w-11 h-11 flex items-center justify-center rounded-lg text-muted hover:text-ink transition-colors duration-150"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" strokeWidth={1.75} /> : <Eye className="w-4 h-4" strokeWidth={1.75} />}
+                </button>
+              </div>
+
+              <Button type="submit" loading={loading} className="w-full">
+                {loading ? 'Signing in...' : 'Log in'}
+              </Button>
+            </form>
+
+            <p className="text-center mt-5 text-muted text-sm">
+              No account yet?{' '}
+              <Link to="/signup" className="text-accent hover:underline font-medium">
+                Create one
+              </Link>
+            </p>
+          </Card>
         </div>
-
-        <div className="card border-gray-800">
-          <h1 className="text-2xl font-bold text-white mb-1">Welcome back</h1>
-          <p className="text-gray-500 text-sm mb-6">Sign in to continue your career journey</p>
-
-          {demoMode && (
-            <div className="mb-4 p-3 rounded-lg bg-yellow-900/20 border border-yellow-700/40 text-yellow-400 text-xs">
-              Demo mode — any credentials will work
-            </div>
-          )}
-
-          {error && (
-            <div className="mb-4 p-3 rounded-lg bg-red-900/20 border border-red-700/40 text-red-400 text-sm">
-              {error}
-            </div>
-          )}
-
-          {/* Google */}
-          <button
-            onClick={handleGoogle}
-            disabled={loading}
-            className="w-full flex items-center justify-center gap-3 bg-gray-900 border border-gray-800 text-gray-200 px-4 py-2.5 rounded-lg font-medium hover:bg-gray-800 transition mb-4 disabled:opacity-50 text-sm"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24">
-              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-            </svg>
-            Continue with Google
-          </button>
-
-          <div className="relative mb-4">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-gray-800" />
-            </div>
-            <div className="relative flex justify-center text-xs">
-              <span className="px-2 bg-gray-950 text-gray-600">or continue with email</span>
-            </div>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-gray-500 mb-1.5">Email</label>
-              <input type="email" value={email} onChange={e => setEmail(e.target.value)}
-                className="input-field" placeholder="you@example.com" required />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-500 mb-1.5">Password</label>
-              <input type="password" value={password} onChange={e => setPassword(e.target.value)}
-                className="input-field" placeholder="••••••••" required />
-            </div>
-            <button type="submit" disabled={loading}
-              className="w-full btn-primary disabled:opacity-50 mt-2">
-              {loading ? 'Signing in...' : 'Sign In'}
-            </button>
-          </form>
-
-          <p className="text-center mt-5 text-gray-600 text-sm">
-            No account?{' '}
-            <Link to="/signup" className="text-primary hover:underline font-medium">Create one</Link>
-          </p>
-        </div>
-      </div>
+      </main>
     </div>
   )
 }

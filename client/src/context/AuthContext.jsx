@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect } from 'react'
-import { 
+import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut,
@@ -19,19 +19,34 @@ export const useAuth = () => {
   return context
 }
 
+export const getAuthErrorMessage = (error, fallback = 'Authentication failed. Please try again.') => {
+  switch (error?.code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password.'
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists.'
+    case 'auth/weak-password':
+      return 'Password is too weak. Please use at least 6 characters.'
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.'
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in popup was closed before completing. Please try again.'
+    case 'auth/too-many-requests':
+      return 'Too many failed attempts. Please wait a moment and try again.'
+    case 'auth/network-request-failed':
+      return 'Network error. Please check your internet connection.'
+    default:
+      return fallback
+  }
+}
+
 export const AuthProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null)
   const [loading, setLoading] = useState(true)
-  const [demoMode, setDemoMode] = useState(false)
 
-  // Check if Firebase is configured
   useEffect(() => {
-    if (!auth) {
-      setDemoMode(true)
-      setLoading(false)
-      return
-    }
-
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user)
       setLoading(false)
@@ -40,47 +55,16 @@ export const AuthProvider = ({ children }) => {
     return unsubscribe
   }, [])
 
-  const signup = async (email, password) => {
-    if (demoMode) {
-      // Demo mode - simulate signup
-      const demoUser = { uid: 'demo-user', email }
-      setCurrentUser(demoUser)
-      localStorage.setItem('demoUser', JSON.stringify(demoUser))
-      return Promise.resolve(demoUser)
-    }
-    return createUserWithEmailAndPassword(auth, email, password)
-  }
+  const signup = (email, password) => createUserWithEmailAndPassword(auth, email, password)
 
-  const login = async (email, password) => {
-    if (demoMode) {
-      // Demo mode - simulate login
-      const demoUser = { uid: 'demo-user', email }
-      setCurrentUser(demoUser)
-      localStorage.setItem('demoUser', JSON.stringify(demoUser))
-      return Promise.resolve(demoUser)
-    }
-    return signInWithEmailAndPassword(auth, email, password)
-  }
+  const login = (email, password) => signInWithEmailAndPassword(auth, email, password)
 
-  const loginWithGoogle = async () => {
-    if (demoMode) {
-      const demoUser = { uid: 'demo-user', email: 'demo@google.com' }
-      setCurrentUser(demoUser)
-      localStorage.setItem('demoUser', JSON.stringify(demoUser))
-      return Promise.resolve(demoUser)
-    }
+  const loginWithGoogle = () => {
     const provider = new GoogleAuthProvider()
     return signInWithPopup(auth, provider)
   }
 
-  const logout = () => {
-    if (demoMode) {
-      setCurrentUser(null)
-      localStorage.removeItem('demoUser')
-      return Promise.resolve()
-    }
-    return signOut(auth)
-  }
+  const logout = () => signOut(auth)
 
   const value = {
     currentUser,
@@ -88,8 +72,7 @@ export const AuthProvider = ({ children }) => {
     signup,
     login,
     loginWithGoogle,
-    logout,
-    demoMode
+    logout
   }
 
   return (
