@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// Direct client access to Cloud Storage is disabled.
+// Mentora handles resume uploads and short-lived signed read URLs strictly through the Express backend (firebase-admin).
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
