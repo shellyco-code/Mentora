@@ -1,5 +1,16 @@
 import { useState, useEffect } from 'react'
+import toast from 'react-hot-toast'
+import { Map, RefreshCw, Check, ExternalLink } from 'lucide-react'
 import DashboardLayout from '../components/layout/DashboardLayout'
+import {
+  Button,
+  Card,
+  Badge,
+  ProgressBar,
+  PageHeader,
+  EmptyState,
+  CardSkeleton
+} from '../components/ui'
 import { roadmapAPI } from '../services/api'
 
 const Roadmap = () => {
@@ -7,15 +18,24 @@ const Roadmap = () => {
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
   const [error, setError] = useState(null)
+  const [loadError, setLoadError] = useState(null)
 
-  useEffect(() => { fetchRoadmap() }, [])
+  useEffect(() => {
+    fetchRoadmap()
+  }, [])
 
   const fetchRoadmap = async () => {
+    setLoading(true)
+    setLoadError(null)
     try {
       const res = await roadmapAPI.get()
       setRoadmap(res.data)
     } catch (err) {
-      if (err.response?.status !== 404) console.error(err)
+      if (err.response?.status !== 404) {
+        const msg = err.response?.data?.error || err.message || 'Could not load roadmap.'
+        setLoadError(msg)
+        toast.error(msg)
+      }
     } finally {
       setLoading(false)
     }
@@ -27,117 +47,261 @@ const Roadmap = () => {
     try {
       const res = await roadmapAPI.generate()
       setRoadmap(res.data)
+      if (!res.data?.isFallback) {
+        toast.success('Roadmap generated.')
+      }
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to generate roadmap. Please try again.')
+      const msg = err.response?.data?.error || 'Failed to generate roadmap. Please try again.'
+      setError(msg)
+      toast.error(msg)
     } finally {
       setGenerating(false)
     }
   }
 
-  if (loading) return (
-    <DashboardLayout>
-      <div className="flex items-center justify-center h-64">
-        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-      </div>
-    </DashboardLayout>
-  )
+  const handleToggleTask = async (phaseIndex, taskIndex, completed) => {
+    if (roadmap?.isFallback) {
+      toast.error('Sample plan tasks cannot be saved. Regenerate once AI is available.')
+      return
+    }
+
+    const previousRoadmap = roadmap
+    setRoadmap(prev => {
+      if (!prev || !Array.isArray(prev.phases)) return prev
+      const phases = prev.phases.map((phase, pi) =>
+        pi !== phaseIndex
+          ? phase
+          : {
+              ...phase,
+              tasks: (phase.tasks || []).map((t, ti) =>
+                ti === taskIndex ? { ...t, completed } : t
+              )
+            }
+      )
+      return { ...prev, phases }
+    })
+
+    try {
+      const res = await roadmapAPI.updateTask(phaseIndex, taskIndex, completed)
+      if (res?.data?.phases) {
+        setRoadmap(res.data)
+      }
+    } catch (err) {
+      setRoadmap(previousRoadmap)
+      toast.error(err.response?.data?.error || 'Failed to update roadmap task.')
+    }
+  }
+
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <div className="max-w-4xl space-y-6">
+          <CardSkeleton lines={2} />
+          <CardSkeleton lines={5} />
+          <CardSkeleton lines={5} />
+        </div>
+      </DashboardLayout>
+    )
+  }
 
   return (
     <DashboardLayout>
       <div className="max-w-4xl space-y-6">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="page-heading">Career Roadmap</h1>
-            <p className="page-subheading">Your personalised step-by-step learning path</p>
-          </div>
-          <button onClick={handleGenerate} disabled={generating}
-            className="btn-primary disabled:opacity-50 flex items-center gap-2 text-sm">
-            {generating ? (
-              <><div className="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin" /> Generating...</>
-            ) : (
-              <><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg> Regenerate</>
-            )}
-          </button>
-        </div>
+        <PageHeader
+          title="Career roadmap"
+          subtitle="A phased learning path built around your target role and skill gaps."
+          actions={
+            <Button onClick={handleGenerate} loading={generating} size="sm">
+              {!generating && <RefreshCw className="w-4 h-4" strokeWidth={1.75} />}
+              {generating ? 'Generating...' : roadmap ? 'Regenerate' : 'Generate roadmap'}
+            </Button>
+          }
+        />
 
         {error && (
-          <div className="p-4 rounded-lg bg-red-900/20 border border-red-700/40 text-red-400 text-sm">{error}</div>
+          <div role="alert" className="p-3.5 rounded-xl bg-danger/10 border border-danger/25 text-danger text-sm">
+            {error}
+          </div>
         )}
 
-        {!roadmap ? (
-          <div className="card text-center py-16">
-            <div className="w-16 h-16 rounded-full bg-gray-900 border border-gray-800 flex items-center justify-center mx-auto mb-4">
-              <svg className="w-7 h-7 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
-              </svg>
-            </div>
-            <h2 className="text-lg font-semibold text-white mb-2">No Roadmap Yet</h2>
-            <p className="text-gray-600 text-sm mb-6">Generate your personalised career roadmap based on your profile</p>
-            <button onClick={handleGenerate} disabled={generating} className="btn-primary disabled:opacity-50">
-              {generating ? 'Generating...' : 'Generate Roadmap'}
-            </button>
+        {roadmap?.isFallback && (
+          <div className="p-3.5 rounded-xl bg-warning/10 border border-warning/25 text-warning text-sm">
+            Sample plan: AI unavailable. This preview was not saved — click Regenerate to try again.
           </div>
-        ) : (
-          <div className="space-y-4">
-            {/* Title card */}
-            <div className="card border-primary/20" style={{ background: 'linear-gradient(135deg, rgba(0,255,204,0.05), transparent)' }}>
-              <h2 className="text-xl font-bold text-white mb-1">{roadmap.title}</h2>
-              <p className="text-gray-400 text-sm">{roadmap.description}</p>
-            </div>
+        )}
 
-            {/* Phases */}
-            {roadmap.phases?.map((phase, pi) => (
-              <div key={pi} className="card-glow">
-                <div className="flex items-start gap-4">
-                  {/* Phase number */}
-                  <div className="flex-shrink-0 w-10 h-10 rounded-full border border-primary/40 bg-primary/10 flex items-center justify-center text-primary font-bold text-sm">
-                    {pi + 1}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-3 mb-1">
-                      <h3 className="text-base font-semibold text-white">{phase.title}</h3>
-                      <span className="badge bg-gray-900 border border-gray-800 text-gray-500 text-xs">{phase.duration}</span>
+        {!roadmap && loadError ? (
+          <Card className="text-center py-12 space-y-4">
+            <h2 className="font-serif text-xl font-medium text-ink">Could not load roadmap</h2>
+            <p className="text-sm text-danger">{loadError}</p>
+            <div>
+              <Button onClick={fetchRoadmap}>Retry</Button>
+            </div>
+          </Card>
+        ) : !roadmap ? (
+          <EmptyState
+            icon={Map}
+            title="No roadmap yet"
+            description="Generate your career roadmap based on your target role, resume analysis, and quiz score."
+            actionLabel={generating ? 'Generating...' : 'Generate roadmap'}
+            onAction={handleGenerate}
+          />
+        ) : (
+          <div className="space-y-6">
+            {(() => {
+              const allTasks = (roadmap.phases || []).flatMap(p => (Array.isArray(p.tasks) ? p.tasks : []))
+              const completedAll = allTasks.filter(t => t.completed).length
+              const overallPct = allTasks.length > 0 ? Math.round((completedAll / allTasks.length) * 100) : 0
+              return (
+                <Card className="reveal space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <h2 className="font-serif text-2xl font-medium text-ink">{roadmap.title}</h2>
+                      <p className="text-[15px] text-muted leading-relaxed">{roadmap.description}</p>
                     </div>
-                    <div className="space-y-2 mt-3">
-                      {phase.tasks?.map((task, ti) => (
-                        <div key={ti} className="flex items-start gap-3 p-3 rounded-lg bg-black border border-gray-900 hover:border-gray-800 transition-colors">
-                          <div className="w-1.5 h-1.5 rounded-full bg-primary mt-1.5 flex-shrink-0" />
-                          <div>
-                            <p className="text-sm font-medium text-gray-200">{task.title}</p>
-                            <p className="text-xs text-gray-600 mt-0.5">{task.description}</p>
-                            {task.resources?.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5 mt-2">
-                                {task.resources.map((r, ri) => {
-                                  // Support both formats: string (old) and object with name+url (new)
-                                  const isObj = typeof r === 'object' && r !== null
-                                  const label = isObj ? r.name : r
-                                  const url = isObj ? r.url : `https://www.google.com/search?q=${encodeURIComponent(r + ' tutorial')}`
-                                  return (
-                                    <a
-                                      key={ri}
-                                      href={url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-primary/10 border border-primary/20 text-primary hover:bg-primary/20 hover:border-primary/40 transition-all cursor-pointer"
-                                    >
-                                      <svg className="w-3 h-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                                      </svg>
-                                      {label}
-                                    </a>
-                                  )
-                                })}
-                              </div>
-                            )}
-                          </div>
+                    <Badge variant={overallPct === 100 ? 'success' : 'accent'} className="self-start flex-shrink-0">
+                      {completedAll}/{allTasks.length} tasks ({overallPct}%)
+                    </Badge>
+                  </div>
+
+                  <ProgressBar
+                    value={overallPct}
+                    tone={overallPct === 100 ? 'success' : 'accent'}
+                    label="Overall roadmap completion"
+                  />
+
+                  {Array.isArray(roadmap.phases) && roadmap.phases.length > 0 && (
+                    <nav aria-label="Roadmap phases" className="flex flex-wrap gap-2 pt-1">
+                      {roadmap.phases.map((p, idx) => {
+                        const pTasks = Array.isArray(p.tasks) ? p.tasks : []
+                        const pDone = pTasks.length > 0 && pTasks.every(t => t.completed)
+                        return (
+                          <a
+                            key={`${p.title}-${idx}`}
+                            href={`#roadmap-phase-${idx}`}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] rounded-lg border text-xs font-medium transition-colors duration-150 ${
+                              pDone
+                                ? 'bg-success/10 border-success/30 text-success'
+                                : 'bg-canvas border-line text-muted hover:text-ink hover:border-accent'
+                            }`}
+                          >
+                            {pDone && <Check className="w-3.5 h-3.5" strokeWidth={2} />}
+                            <span>Phase {idx + 1}: {p.title}</span>
+                          </a>
+                        )
+                      })}
+                    </nav>
+                  )}
+                </Card>
+              )
+            })()}
+
+            {/* Vertical Timeline */}
+            <div className="space-y-6">
+              {roadmap.phases?.map((phase, pi) => {
+                const tasks = Array.isArray(phase.tasks) ? phase.tasks : []
+                const completedCount = tasks.filter(t => t.completed).length
+                const phaseProgress = tasks.length > 0 ? Math.round((completedCount / tasks.length) * 100) : 0
+
+                return (
+                  <div
+                    key={`${phase.title}-${pi}`}
+                    id={`roadmap-phase-${pi}`}
+                    className="scroll-mt-20 flex gap-4 reveal"
+                    style={{ '--i': pi + 1 }}
+                  >
+                    <div className="flex flex-col items-center">
+                      <div
+                        className={`w-9 h-9 rounded-full border flex items-center justify-center text-sm font-medium flex-shrink-0 ${
+                          phaseProgress === 100
+                            ? 'bg-success/10 border-success/40 text-success'
+                            : 'bg-surface border-line text-ink'
+                        }`}
+                      >
+                        {pi + 1}
+                      </div>
+                      {pi < roadmap.phases.length - 1 && (
+                        <div className="w-px flex-1 bg-line my-2" aria-hidden="true" />
+                      )}
+                    </div>
+
+                    <Card className="flex-1 min-w-0 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <h3 className="font-serif text-xl font-medium text-ink">{phase.title}</h3>
+                          {phase.duration && <Badge variant="neutral">{phase.duration}</Badge>}
                         </div>
-                      ))}
-                    </div>
+                        <span className="text-xs font-medium text-muted">
+                          {completedCount}/{tasks.length} completed ({phaseProgress}%)
+                        </span>
+                      </div>
+
+                      <ProgressBar
+                        value={phaseProgress}
+                        tone={phaseProgress === 100 ? 'success' : 'accent'}
+                        label={`${phase.title} completion`}
+                      />
+
+                      <div className="divide-y divide-line border border-line rounded-xl overflow-hidden bg-canvas">
+                        {tasks.map((task, ti) => (
+                          <div key={`${phase.title}-${task.title}-${ti}`} className="p-4 flex items-start gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleTask(pi, ti, !task.completed)}
+                              aria-label={`Mark ${task.title} as ${task.completed ? 'incomplete' : 'complete'}`}
+                              aria-pressed={Boolean(task.completed)}
+                              className="w-11 h-11 -m-2.5 flex items-center justify-center flex-shrink-0 rounded-lg"
+                            >
+                              <span
+                                className={`w-6 h-6 rounded border flex items-center justify-center transition-colors duration-150 ${
+                                  task.completed
+                                    ? 'bg-accent border-accent text-accent-fg'
+                                    : 'bg-surface border-line hover:border-accent'
+                                }`}
+                              >
+                                {task.completed && <Check className="w-3.5 h-3.5" strokeWidth={2} />}
+                              </span>
+                            </button>
+
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <p className={`text-sm font-medium ${task.completed ? 'line-through text-muted' : 'text-ink'}`}>
+                                {task.title}
+                              </p>
+                              {task.description && (
+                                <p className="text-[13px] text-muted leading-relaxed">{task.description}</p>
+                              )}
+                              {task.resources?.length > 0 && (
+                                <div className="flex flex-wrap gap-2 pt-1">
+                                  {task.resources.map((r, ri) => {
+                                    const isObj = typeof r === 'object' && r !== null
+                                    const label = isObj ? r.name : r
+                                    const url = isObj
+                                      ? r.url
+                                      : `https://www.google.com/search?q=${encodeURIComponent(`${r} tutorial`)}`
+                                    return (
+                                      <a
+                                        key={`${label}-${ri}`}
+                                        href={url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-lg bg-surface border border-line text-accent hover:bg-subtle transition-colors duration-150"
+                                      >
+                                        <span>{label}</span>
+                                        <ExternalLink className="w-3 h-3 flex-shrink-0" strokeWidth={1.75} />
+                                      </a>
+                                    )
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
                   </div>
-                </div>
-              </div>
-            ))}
+                )
+              })}
+            </div>
           </div>
         )}
       </div>

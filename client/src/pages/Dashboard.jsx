@@ -1,7 +1,78 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
+import toast from 'react-hot-toast'
+import {
+  FileText,
+  Map,
+  Briefcase,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Circle,
+  ExternalLink,
+  ArrowRight,
+  Flame,
+  ListChecks,
+  Target
+} from 'lucide-react'
 import DashboardLayout from '../components/layout/DashboardLayout'
-import { profileAPI, progressAPI, resumeAPI, roadmapAPI, jobsAPI, recommendationsAPI } from '../services/api'
+import {
+  Button,
+  Card,
+  Badge,
+  ProgressBar,
+  CardSkeleton,
+  EmptyState,
+  PageHeader
+} from '../components/ui'
+import ActivityCalendar from '../components/ui/ActivityCalendar'
+import ReadinessRing from '../components/dashboard/ReadinessRing'
+import SkillRadar from '../components/dashboard/SkillRadar'
+import {
+  profileAPI,
+  progressAPI,
+  resumeAPI,
+  roadmapAPI,
+  jobsAPI,
+  recommendationsAPI
+} from '../services/api'
+
+const isExpectedEmptyError = (err) => {
+  const status = err?.response?.status
+  return status === 400 || status === 404
+}
+
+const Reveal = ({ i = 0, className = '', children }) => (
+  <div className={`reveal ${className}`} style={{ '--i': i }}>
+    {children}
+  </div>
+)
+
+const SectionHeading = ({ title, linkTo, linkLabel }) => (
+  <div className="flex items-center justify-between gap-2">
+    <h2 className="font-serif text-xl font-medium text-ink">{title}</h2>
+    {linkTo && (
+      <Link to={linkTo} className="text-[13px] text-accent hover:underline font-medium">
+        {linkLabel}
+      </Link>
+    )}
+  </div>
+)
+
+const ImportanceDots = ({ value }) => (
+  <span className="inline-flex items-center gap-1" aria-hidden="true">
+    {[1, 2, 3, 4, 5].map(n => (
+      <span key={n} className={`w-1.5 h-1.5 rounded-full ${n <= value ? 'bg-warning' : 'bg-line'}`} />
+    ))}
+  </span>
+)
+
+const getTimeGreeting = () => {
+  const hour = new Date().getHours()
+  if (hour < 12) return 'Good morning'
+  if (hour < 17) return 'Good afternoon'
+  return 'Good evening'
+}
 
 const Dashboard = () => {
   const [profile, setProfile] = useState(null)
@@ -11,366 +82,707 @@ const Dashboard = () => {
   const [jobs, setJobs] = useState([])
   const [courses, setCourses] = useState([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
 
-  useEffect(() => { fetchData() }, [])
+  useEffect(() => {
+    fetchData()
+  }, [])
 
   const fetchData = async () => {
+    setLoading(true)
+    setLoadError(null)
+    let hadUnexpectedFailure = false
+
+    const safeCall = async (fn, allowEmpty = true) => {
+      try {
+        return await fn()
+      } catch (err) {
+        if (!allowEmpty || !isExpectedEmptyError(err)) {
+          hadUnexpectedFailure = true
+        }
+        return null
+      }
+    }
+
     try {
-      const [profileRes, progressRes, jobsRes, coursesRes] = await Promise.all([
-        profileAPI.get().catch(() => null),
-        progressAPI.get().catch(() => null),
-        jobsAPI.getRecommendations().catch(() => ({ data: { jobs: [] } })),
-        recommendationsAPI.getLearning().catch(() => ({ data: { courses: [] } }))
+      const [profileRes, progressRes, jobsRes, coursesRes, analysisRes, roadmapRes] = await Promise.all([
+        safeCall(() => profileAPI.get(), true),
+        safeCall(() => progressAPI.get(), false),
+        safeCall(() => jobsAPI.getRecommendations(), true),
+        safeCall(() => recommendationsAPI.getLearning(), true),
+        safeCall(() => resumeAPI.getAnalysis(), true),
+        safeCall(() => roadmapAPI.get(), true)
       ])
 
       if (profileRes?.data) setProfile(profileRes.data)
       if (progressRes?.data) setProgress(progressRes.data)
-      if (jobsRes?.data?.jobs) setJobs(jobsRes.data.jobs.slice(0, 3))
+      if (jobsRes?.data?.jobs) setJobs(jobsRes.data.jobs.slice(0, 4))
       if (coursesRes?.data?.courses) setCourses(coursesRes.data.courses.slice(0, 4))
+      if (analysisRes?.data?.analysis) setResumeAnalysis(analysisRes.data.analysis)
+      if (roadmapRes?.data?.phases) setRoadmap(roadmapRes.data)
 
-      // Fetch resume analysis (only if user has one)
-      try {
-        const analysisRes = await resumeAPI.getAnalysis()
-        if (analysisRes?.data?.analysis) setResumeAnalysis(analysisRes.data.analysis)
-      } catch (e) {
-        console.log("Resume analysis fetch skipped or failed", e.message)
-      }
-
-      // Fetch roadmap
-      try {
-        const roadmapRes = await roadmapAPI.get()
-        if (roadmapRes?.data?.phases) setRoadmap(roadmapRes.data)
-      } catch (e) {
-        console.log("Roadmap fetch skipped or failed", e.message)
+      if (hadUnexpectedFailure) {
+        const msg = 'Some dashboard data could not be loaded.'
+        setLoadError(msg)
+        toast.error(msg)
       }
     } catch (err) {
-      console.error("Dashboard fetch error:", err)
+      const msg = err.message || 'Failed to load dashboard data.'
+      setLoadError(msg)
+      toast.error(msg)
     } finally {
       setLoading(false)
     }
   }
 
-  const hasProfile = profile && profile.fullName && profile.targetCareer
-  const hasResume = resumeAnalysis && resumeAnalysis.skills && resumeAnalysis.skills.length > 0
-  const hasRoadmap = roadmap && roadmap.phases && roadmap.phases.length > 0
-  const hasProgress = progress && (progress.totalTasks > 0 || progress.skillScore > 0)
-  const quizScore = progress?.skillScore || profile?.lastQuizScore || 0
+  const handleCompleteTodayTask = async (taskId) => {
+    if (!progress || progress.isFallback) return
+    const prevProgress = progress
 
-  if (loading) return (
-    <DashboardLayout>
-      <div className="flex items-center justify-center h-64">
-        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-      </div>
-    </DashboardLayout>
-  )
+    setProgress(prev => {
+      if (!prev || !Array.isArray(prev.dailyTasks)) return prev
+      const updatedTasks = prev.dailyTasks.map(t => (t.id === taskId ? { ...t, completed: true } : t))
+      const completedTasks = updatedTasks.filter(t => t.completed).length
+      const overallProgress = updatedTasks.length > 0 ? Math.round((completedTasks / updatedTasks.length) * 100) : 0
+      return { ...prev, dailyTasks: updatedTasks, completedTasks, overallProgress }
+    })
 
-  // Build skill gaps from REAL resume analysis
-  const skillGaps = hasResume ? [
-    ...(resumeAnalysis.skills || []).slice(0, 2).map((s, i) => ({
-      skill: s, current: Math.min(95, (quizScore || 70) + 10 - i * 5), target: 95, status: 'strong'
-    })),
-    ...(resumeAnalysis.skillGaps || []).slice(0, 3).map((s, i) => ({
-      skill: s, current: Math.max(10, (quizScore || 40) - 30 - i * 10), target: 85, status: 'gap'
-    }))
-  ] : []
-
-  // Build learning path from REAL roadmap phases
-  const learningPath = hasRoadmap ? roadmap.phases.slice(0, 3).map((phase, i) => {
-    // Determine status based on progress
-    let status = 'locked';
-    let phaseProgress = 0;
-    
-    if (i === 0) {
-      status = (progress?.overallProgress || 0) >= 100 ? 'completed' : 'in-progress';
-      phaseProgress = Math.min(100, progress?.overallProgress || 0);
-    } else if (i === 1 && (progress?.overallProgress || 0) >= 100) {
-      status = 'in-progress';
-      phaseProgress = 0;
+    try {
+      const res = await progressAPI.update(taskId, true)
+      if (res?.data && Array.isArray(res.data.dailyTasks)) {
+        setProgress(res.data)
+      }
+    } catch (err) {
+      setProgress(prevProgress)
+      toast.error(err.response?.data?.error || 'Failed to update task.')
     }
+  }
 
-    return {
-      phase: `Phase ${i + 1}`,
-      title: phase.title?.replace(/^Phase \d+:\s*/, '') || phase.title,
-      status: status,
-      progress: phaseProgress
-    };
-  }) : []
-
-  // Empty state card component
-  const EmptyCard = ({ icon, title, desc, linkTo, linkLabel }) => (
-    <div className="card flex flex-col items-center justify-center text-center py-10 px-6 h-full">
-      <div className="w-14 h-14 rounded-full bg-gray-900 border border-gray-800 flex items-center justify-center mb-4">
-        <svg className="w-6 h-6 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d={icon} />
-        </svg>
-      </div>
-      <h3 className="text-sm font-semibold text-gray-400 mb-1">{title}</h3>
-      <p className="text-xs text-gray-600 mb-4 max-w-xs">{desc}</p>
-      <Link to={linkTo} className="btn-primary text-sm py-2 px-6">{linkLabel}</Link>
-    </div>
+  const firstName = profile?.fullName?.trim().split(' ')[0] || 'there'
+  const hasProfile = Boolean(profile?.fullName && profile?.targetCareer)
+  const hasResume = Boolean(
+    resumeAnalysis && (
+      resumeAnalysis.skillLevels?.length > 0 ||
+      resumeAnalysis.skills?.length > 0 ||
+      resumeAnalysis.gapSeverity?.length > 0 ||
+      resumeAnalysis.skillGaps?.length > 0
+    )
   )
+  const hasRoadmap = Boolean(roadmap?.phases?.length > 0)
+  const quizScore = progress?.skillScore ?? profile?.lastQuizScore ?? 0
+  const quizTaken = quizScore > 0 || Boolean(profile?.quizTakenAt)
+  const streak = progress?.streak ?? 0
+
+  const allDailyTasks = Array.isArray(progress?.dailyTasks) ? progress.dailyTasks : []
+  const unfinishedTasks = allDailyTasks.filter(t => !t.completed).slice(0, 3)
+  const doneToday = allDailyTasks.filter(t => t.completed).length
+
+  const roadmapPhases = hasRoadmap
+    ? roadmap.phases.map((phase, idx) => {
+        const tasks = Array.isArray(phase.tasks) ? phase.tasks : []
+        const completedCount = tasks.filter(t => t.completed).length
+        const pct = tasks.length > 0 ? Math.round((completedCount / tasks.length) * 100) : 0
+        const status = pct === 100 ? 'completed' : pct > 0 ? 'in-progress' : 'pending'
+        return {
+          key: `${phase.title}-${idx}`,
+          phaseNumber: idx + 1,
+          title: phase.title?.replace(/^Phase \d+:\s*/, '') || phase.title,
+          duration: phase.duration,
+          completedCount,
+          totalCount: tasks.length,
+          progress: pct,
+          status
+        }
+      })
+    : []
+
+  const activePhase =
+    roadmapPhases.find(p => p.status !== 'completed') ||
+    roadmapPhases[roadmapPhases.length - 1] ||
+    null
+
+  const roadmapTotals = roadmapPhases.reduce(
+    (acc, p) => ({ done: acc.done + p.completedCount, total: acc.total + p.totalCount }),
+    { done: 0, total: 0 }
+  )
+  const roadmapPct = roadmapTotals.total > 0 ? Math.round((roadmapTotals.done / roadmapTotals.total) * 100) : 0
+
+  // Career readiness: quiz 40% + roadmap completion 40% + profile/resume setup 20%
+  const setupPct = (hasProfile ? 50 : 0) + (hasResume ? 50 : 0)
+  const readiness = Math.round(quizScore * 0.4 + roadmapPct * 0.4 + setupPct * 0.2)
+
+  const opportunities = [
+    hasRoadmap
+      ? { text: 'finish more roadmap tasks', to: '/roadmap', gain: 0.4 * (100 - roadmapPct) }
+      : { text: 'generate your roadmap', to: '/roadmap', gain: 0.4 * 100 },
+    { text: quizTaken ? 'retake the skill quiz' : 'take the skill quiz', to: '/quiz', gain: 0.4 * (100 - quizScore) },
+    { text: hasResume ? 'complete your profile' : 'upload your resume', to: hasResume ? '/profile' : '/resume', gain: 0.2 * (100 - setupPct) }
+  ].sort((a, b) => b.gain - a.gain)
+  const topOpportunity = opportunities[0].gain >= 1 ? opportunities[0] : null
+
+  const upNextTask = (() => {
+    if (!hasRoadmap || !activePhase) return null
+    const tasks = Array.isArray(roadmap.phases[activePhase.phaseNumber - 1]?.tasks)
+      ? roadmap.phases[activePhase.phaseNumber - 1].tasks
+      : []
+    return tasks.find(t => !t.completed) || null
+  })()
+
+  const setupSteps = [
+    { key: 'profile', label: 'Complete profile', done: hasProfile, to: '/profile' },
+    { key: 'resume', label: 'Upload resume', done: hasResume, to: '/resume' },
+    { key: 'quiz', label: 'Take skill quiz', done: quizTaken, to: '/quiz' },
+    { key: 'roadmap', label: 'Generate roadmap', done: hasRoadmap, to: '/roadmap' },
+    { key: 'tasks', label: 'Get daily tasks', done: allDailyTasks.length > 0, to: '/progress' }
+  ]
+  const setupDone = setupSteps.filter(s => s.done).length
+  const nextStep = setupSteps.find(s => !s.done)
+
+  const skillLevels = (Array.isArray(resumeAnalysis?.skillLevels) ? resumeAnalysis.skillLevels : [])
+    .filter(s => s && s.skill && Number.isFinite(Number(s.level)))
+    .map(s => ({ skill: String(s.skill), level: Number(s.level) }))
+  const identifiedSkills = Array.isArray(resumeAnalysis?.skills) ? resumeAnalysis.skills : []
+  const gapSeverity = Array.isArray(resumeAnalysis?.gapSeverity) ? resumeAnalysis.gapSeverity : []
+  const rawSkillGaps = Array.isArray(resumeAnalysis?.skillGaps) ? resumeAnalysis.skillGaps : []
+
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <div className="space-y-6">
+          <div className="space-y-2">
+            <div className="h-9 w-64 bg-subtle rounded-lg animate-pulse" />
+            <div className="h-4 w-80 bg-subtle rounded-lg animate-pulse" />
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8"><CardSkeleton lines={5} /></div>
+            <div className="lg:col-span-4"><CardSkeleton lines={5} /></div>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <CardSkeleton lines={6} />
+            <CardSkeleton lines={6} />
+          </div>
+        </div>
+      </DashboardLayout>
+    )
+  }
+
+  const dateLabel = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
 
   return (
     <DashboardLayout>
       <div className="space-y-6">
-        {/* Welcome Header */}
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-white mb-2">
-              Welcome back, {profile?.fullName?.split(' ')[0] || 'User'}!
-            </h1>
-            {hasProfile ? (
-              <p className="text-sm text-gray-400 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-primary animate-pulse"></span>
-                Tracking your journey to becoming a <span className="text-primary font-medium">{profile.targetCareer}</span>
-              </p>
-            ) : (
-              <p className="text-sm text-gray-500">Complete your profile to unlock personalized career insights</p>
-            )}
-          </div>
-          <div className="flex items-center gap-4">
-            <div className="text-center px-4 py-2 bg-gray-900/50 rounded-xl border border-gray-800">
-              <p className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Skill Score</p>
-              <p className="text-xl font-bold text-primary">{quizScore}%</p>
-            </div>
-            <div className="text-center px-4 py-2 bg-gray-900/50 rounded-xl border border-gray-800">
-              <p className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Streak</p>
-              <p className="text-xl font-bold text-blue-500">{progress?.streak || 0}d</p>
-            </div>
-          </div>
-        </div>
+        <Reveal i={0}>
+          <PageHeader
+            title={`${getTimeGreeting()}, ${firstName}`}
+            subtitle={
+              hasProfile
+                ? `${dateLabel} · Target role: ${profile.targetCareer}`
+                : `${dateLabel} · Set your target role to tailor your plan.`
+            }
+            actions={
+              nextStep ? (
+                <Button to={nextStep.to} size="sm">
+                  {nextStep.label}
+                  <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+                </Button>
+              ) : null
+            }
+          />
+        </Reveal>
 
-        {/* Action Needed Banner */}
-        {!hasProfile && (
-          <div className="card-glow p-6 border border-primary/20 bg-primary/5">
-            <div className="flex items-start gap-4">
-              <div className="w-12 h-12 rounded-xl bg-primary/10 border border-primary/30 flex items-center justify-center flex-shrink-0">
-                <svg className="w-6 h-6 text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-white mb-1">Setup your Career Profile</h2>
-                <p className="text-sm text-gray-400 mb-4">We need a few details to build your personalized dashboard and roadmap.</p>
-                <div className="flex flex-wrap gap-3">
-                  <Link to="/profile" className="btn-primary text-xs py-2 px-4">Complete Profile</Link>
-                  <Link to="/resume" className="btn-secondary text-xs py-2 px-4">Upload Resume</Link>
-                </div>
-              </div>
-            </div>
+        {loadError && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-danger/10 border border-danger/25 text-danger text-sm flex items-center justify-between gap-3"
+          >
+            <span>{loadError}</span>
+            <Button variant="secondary" size="sm" onClick={fetchData}>
+              Retry
+            </Button>
           </div>
         )}
 
-        {/* Top Recommendations Row (Jobs & Courses) */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Job Recommendations - 2 cols */}
-          <div className="lg:col-span-2 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-widest">Top Job Matches</h2>
-              <Link to="/jobs" className="text-xs text-primary hover:underline flex items-center gap-1">
-                View All <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
-              </Link>
-            </div>
-            
-            {jobs.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {jobs.map((job, i) => (
-                  <div key={i} className="card hover:border-primary/30 transition-all group">
-                    <div className="flex justify-between items-start mb-2">
-                      <h3 className="text-sm font-bold text-white group-hover:text-primary transition-colors truncate pr-2">{job.title}</h3>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">{job.matchScore}% match</span>
-                    </div>
-                    <p className="text-xs text-gray-500 mb-3">{job.company} • {job.location}</p>
-                    <div className="flex flex-wrap gap-1 mb-4">
-                      {job.skills?.slice(0, 3).map((s, si) => (
-                        <span key={si} className="text-[9px] px-1.5 py-0.5 bg-gray-900 text-gray-400 rounded border border-gray-800">{s}</span>
-                      ))}
-                    </div>
-                    <a href={job.link} target="_blank" rel="noopener noreferrer" className="text-xs text-white font-medium hover:text-primary flex items-center gap-1">
-                      Apply Now <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
-                    </a>
+        {/* Setup checklist (hidden once everything is done) */}
+        {setupDone < setupSteps.length && (
+          <Reveal i={1}>
+            <Card className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-9 h-9 rounded-lg bg-highlight text-highlight-fg flex items-center justify-center">
+                    <ListChecks className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                  </span>
+                  <div>
+                    <h2 className="font-serif text-lg font-medium text-ink leading-tight">Get set up</h2>
+                    <p className="text-[13px] text-muted">{setupDone} of {setupSteps.length} steps done</p>
                   </div>
+                </div>
+                <div className="w-32 sm:w-48">
+                  <ProgressBar value={(setupDone / setupSteps.length) * 100} label="Setup progress" />
+                </div>
+              </div>
+              <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                {setupSteps.map((step, idx) => (
+                  <li key={step.key}>
+                    <Link
+                      to={step.to}
+                      className={`flex items-center gap-2.5 px-3.5 py-3 rounded-lg border text-sm transition-colors duration-150 ${
+                        step.done
+                          ? 'border-line bg-canvas text-muted'
+                          : step === nextStep
+                            ? 'border-accent bg-accent/10 text-ink font-medium'
+                            : 'border-line bg-canvas text-ink hover:border-accent'
+                      }`}
+                    >
+                      {step.done ? (
+                        <CheckCircle2 className="w-4 h-4 text-success flex-shrink-0" strokeWidth={1.75} />
+                      ) : (
+                        <span className="w-4 h-4 rounded-full border border-muted text-[11px] leading-[14px] text-center flex-shrink-0">
+                          {idx + 1}
+                        </span>
+                      )}
+                      <span className={step.done ? 'line-through' : ''}>{step.label}</span>
+                    </Link>
+                  </li>
                 ))}
-              </div>
-            ) : (
-              <div className="card py-10 text-center">
-                <p className="text-xs text-gray-500">No job matches found yet. Try updating your profile or target career.</p>
-              </div>
-            )}
-          </div>
+              </ol>
+            </Card>
+          </Reveal>
+        )}
 
-          {/* Quick Stats/Actions - 1 col */}
-          <div className="space-y-4">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-widest">Next Steps</h2>
-            <div className="grid grid-cols-1 gap-3">
-              {!hasResume && (
-                <Link to="/resume" className="flex items-center gap-3 p-3 rounded-xl border border-dashed border-gray-800 hover:border-primary/50 hover:bg-primary/5 transition-all">
-                  <div className="w-10 h-10 rounded-lg bg-gray-900 flex items-center justify-center text-primary">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" /></svg>
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium text-white">Upload Resume</p>
-                    <p className="text-[10px] text-gray-500">Unlock detailed skill gap analysis</p>
-                  </div>
-                </Link>
-              )}
-              {quizScore === 0 && (
-                <Link to="/quiz" className="flex items-center gap-3 p-3 rounded-xl border border-dashed border-gray-800 hover:border-primary/50 hover:bg-primary/5 transition-all">
-                  <div className="w-10 h-10 rounded-lg bg-gray-900 flex items-center justify-center text-primary">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" /></svg>
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium text-white">Take Skill Quiz</p>
-                    <p className="text-[10px] text-gray-500">Benchmark your technical level</p>
-                  </div>
-                </Link>
-              )}
-              <Link to="/roadmap" className="flex items-center gap-3 p-3 rounded-xl border border-gray-900 bg-gray-900/30 hover:border-primary/50 transition-all">
-                <div className="w-10 h-10 rounded-lg bg-black flex items-center justify-center text-blue-500">
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" /></svg>
-                </div>
+        {/* Today + Readiness */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+          <Reveal i={2} className="lg:col-span-8">
+            <Card className="h-full space-y-5">
+              <div className="flex items-start justify-between gap-3 pb-4 border-b border-line">
                 <div>
-                  <p className="text-sm font-medium text-white">Daily Learning</p>
-                  <p className="text-[10px] text-gray-500">Continue your curated roadmap</p>
+                  <h2 className="font-serif text-xl font-medium text-ink">Today</h2>
+                  <p className="text-[13px] text-muted mt-0.5">Next tasks to move your plan forward</p>
                 </div>
-              </Link>
-            </div>
-          </div>
+                <Link
+                  to="/progress"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline flex-shrink-0"
+                >
+                  All tasks
+                  <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div className="rounded-xl border border-line bg-canvas px-3.5 py-3">
+                  <p className="text-xs text-muted flex items-center gap-1.5">
+                    <Flame className="w-3.5 h-3.5 text-warning" strokeWidth={1.75} />
+                    Streak
+                  </p>
+                  <p className="font-serif text-2xl font-medium text-ink mt-0.5">
+                    {streak}<span className="text-sm text-muted font-sans"> {streak === 1 ? 'day' : 'days'}</span>
+                  </p>
+                </div>
+                <div className="rounded-xl border border-line bg-canvas px-3.5 py-3">
+                  <p className="text-xs text-muted flex items-center gap-1.5">
+                    <Check className="w-3.5 h-3.5 text-success" strokeWidth={1.75} />
+                    Tasks done
+                  </p>
+                  <p className="font-serif text-2xl font-medium text-ink mt-0.5">
+                    {doneToday}<span className="text-sm text-muted font-sans"> / {allDailyTasks.length}</span>
+                  </p>
+                </div>
+                <div className="rounded-xl border border-line bg-canvas px-3.5 py-3">
+                  <p className="text-xs text-muted flex items-center gap-1.5">
+                    <Target className="w-3.5 h-3.5 text-accent" strokeWidth={1.75} />
+                    Quiz score
+                  </p>
+                  <p className="font-serif text-2xl font-medium text-ink mt-0.5">
+                    {quizTaken ? quizScore : '—'}
+                    {quizTaken && <span className="text-sm text-muted font-sans">%</span>}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {unfinishedTasks.length > 0 ? (
+                  unfinishedTasks.map(task => (
+                    <div
+                      key={task.id}
+                      className="flex items-start gap-3 p-3.5 rounded-lg border border-line bg-canvas"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleCompleteTodayTask(task.id)}
+                        aria-label={`Mark "${task.title}" as completed`}
+                        className="mt-0.5 w-6 h-6 rounded border border-line bg-surface hover:border-accent hover:bg-accent/10 flex items-center justify-center flex-shrink-0 transition-colors duration-150"
+                      >
+                        <Check className="w-3.5 h-3.5 text-transparent hover:text-accent" strokeWidth={2} />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-ink">{task.title}</p>
+                        <p className="text-xs text-muted mt-0.5">
+                          {task.type || 'Learning'}{task.duration ? ` · ${task.duration}` : ''}
+                        </p>
+                      </div>
+                      {task.priority && (
+                        <Badge variant={task.priority === 'high' ? 'warning' : 'neutral'}>{task.priority}</Badge>
+                      )}
+                    </div>
+                  ))
+                ) : allDailyTasks.length > 0 ? (
+                  <div className="p-5 rounded-lg border border-line bg-canvas text-center space-y-2">
+                    <p className="text-sm font-medium text-ink">All current daily tasks completed</p>
+                    <p className="text-[13px] text-muted">Generate a fresh set of tasks from your roadmap.</p>
+                    <div className="pt-1">
+                      <Button to="/progress" variant="secondary" size="sm">Go to daily tasks</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-5 rounded-lg border border-line bg-canvas flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-medium text-ink">No daily tasks yet</p>
+                      <p className="text-[13px] text-muted mt-0.5">Generate tasks based on your profile and roadmap.</p>
+                    </div>
+                    <Button to="/progress" size="sm">Generate tasks</Button>
+                  </div>
+                )}
+              </div>
+
+              {activePhase && (
+                <div className="pt-4 border-t border-line space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted">Active phase</span>
+                    <span className="font-medium text-ink">
+                      {activePhase.completedCount}/{activePhase.totalCount} tasks ({activePhase.progress}%)
+                    </span>
+                  </div>
+                  <p className="text-sm font-medium text-ink truncate">
+                    Phase {activePhase.phaseNumber}: {activePhase.title}
+                  </p>
+                  <ProgressBar value={activePhase.progress} label={`Phase ${activePhase.phaseNumber} progress`} />
+                </div>
+              )}
+            </Card>
+          </Reveal>
+
+          <Reveal i={3} className="lg:col-span-4">
+            <Card className="h-full bg-tint-blue flex flex-col items-center text-center gap-5">
+              <div>
+                <h2 className="font-serif text-xl font-medium text-ink">Career readiness</h2>
+                <p className="text-[13px] text-muted mt-0.5">
+                  {hasProfile ? `For ${profile.targetCareer}` : 'Based on your progress so far'}
+                </p>
+              </div>
+              <ReadinessRing value={readiness} size={156} />
+              <ul className="w-full space-y-2 text-sm text-left">
+                {[
+                  { label: 'Skill quiz', weight: '40%', value: quizScore },
+                  { label: 'Roadmap done', weight: '40%', value: roadmapPct },
+                  { label: 'Profile and resume', weight: '20%', value: setupPct }
+                ].map(row => (
+                  <li key={row.label} className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-ink">
+                        {row.label} <span className="text-muted text-xs">· {row.weight}</span>
+                      </span>
+                      <span className="font-medium text-ink">{row.value}%</span>
+                    </div>
+                    <ProgressBar value={row.value} label={`${row.label} contribution`} />
+                  </li>
+                ))}
+              </ul>
+              <div className="w-full mt-auto space-y-3">
+                {topOpportunity && (
+                  <Link
+                    to={topOpportunity.to}
+                    className="flex items-center justify-between gap-2 w-full text-left rounded-lg bg-surface border border-line px-3.5 py-3 text-sm hover:border-accent transition-colors duration-150"
+                  >
+                    <span className="text-ink">
+                      Biggest boost: <span className="font-medium">{topOpportunity.text}</span>
+                      <span className="text-muted"> (up to +{Math.round(topOpportunity.gain)})</span>
+                    </span>
+                    <ArrowRight className="w-4 h-4 text-accent flex-shrink-0" strokeWidth={1.75} />
+                  </Link>
+                )}
+                <p className="text-xs text-muted leading-relaxed">
+                  A simple weighted score of your own progress, not a prediction of hiring outcomes.
+                </p>
+              </div>
+            </Card>
+          </Reveal>
         </div>
 
-        {/* Skill Gap Analysis & Learning Resources Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Skill Gap Analysis */}
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-widest">Skill Gap Analysis</h2>
-              {hasResume && <span className="text-[10px] text-gray-600">Based on REAL Resume data</span>}
-            </div>
+        {/* Skills + Roadmap */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+          <Reveal i={4} className="flex flex-col space-y-3">
+            <SectionHeading
+              title="Skills"
+              linkTo={hasResume ? '/resume' : undefined}
+              linkLabel="Re-analyze resume"
+            />
             {hasResume ? (
-              <div className="card space-y-5">
-                {skillGaps.map((item, i) => (
-                  <div key={i}>
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-gray-300">{item.skill}</span>
-                        {item.status === 'strong' ? (
-                          <span className="text-[10px] px-1.5 py-0.5 bg-primary/10 text-primary rounded border border-primary/20">Strong</span>
-                        ) : (
-                          <span className="text-[10px] px-1.5 py-0.5 bg-yellow-900/20 text-yellow-500 rounded border border-yellow-700/30">Gap</span>
-                        )}
+              <Card className="flex-1 space-y-5">
+                <p className="text-xs text-muted">Based on your resume analysis</p>
+
+                {skillLevels.length >= 3 ? (
+                  <SkillRadar skills={skillLevels} />
+                ) : skillLevels.length > 0 ? (
+                  <div className="space-y-3">
+                    {skillLevels.map(item => (
+                      <div key={item.skill} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-sm">
+                          <span className="font-medium text-ink">{item.skill}</span>
+                          <span className="text-muted text-[13px]">{item.level}%</span>
+                        </div>
+                        <ProgressBar value={item.level} tone="success" label={`${item.skill} proficiency`} />
                       </div>
-                      <span className="text-xs text-gray-600">{item.current}% / {item.target}%</span>
-                    </div>
-                    <div className="relative w-full bg-gray-900 rounded-full h-1.5 overflow-hidden">
-                      <div className="absolute h-full bg-gray-800 rounded-full" style={{ width: `${item.target}%` }} />
-                      <div
-                        className={`absolute h-full rounded-full transition-all duration-1000 ${
-                          item.status === 'strong' ? 'bg-primary' : 'bg-yellow-500'
-                        }`}
-                        style={{ width: `${item.current}%` }}
-                      />
-                    </div>
+                    ))}
                   </div>
-                ))}
-                <div className="pt-2">
-                  <Link to="/resume" className="text-xs text-primary hover:underline flex items-center gap-1">
-                    Re-analyze Resume <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-                  </Link>
-                </div>
-              </div>
+                ) : identifiedSkills.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {identifiedSkills.slice(0, 12).map(skill => (
+                      <Badge key={skill} variant="neutral">{skill}</Badge>
+                    ))}
+                  </div>
+                ) : null}
+
+                {skillLevels.length >= 3 && (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted justify-center">
+                    {skillLevels.slice(0, 6).map(s => (
+                      <span key={s.skill}>
+                        <span className="text-ink font-medium">{s.skill}</span> {s.level}%
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {(gapSeverity.length > 0 || rawSkillGaps.length > 0) && (
+                  <div className="pt-4 border-t border-line space-y-2.5">
+                    <p className="text-[13px] font-medium text-ink">Missing skills for your target role</p>
+                    <ul className="space-y-2">
+                      {gapSeverity.length > 0
+                        ? gapSeverity.slice(0, 5).map(item => (
+                            <li key={item.skill} className="flex items-center justify-between gap-3 text-sm">
+                              <span className="text-ink">{item.skill}</span>
+                              <span className="inline-flex items-center gap-2 text-xs text-muted flex-shrink-0">
+                                <ImportanceDots value={Number(item.importance) || 0} />
+                                Importance {item.importance}/5
+                              </span>
+                            </li>
+                          ))
+                        : rawSkillGaps.slice(0, 5).map(skill => (
+                            <li key={skill} className="text-sm text-ink">{skill}</li>
+                          ))}
+                    </ul>
+                  </div>
+                )}
+              </Card>
             ) : (
-              <EmptyCard
-                icon="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
-                title="No Analysis Found"
-                desc="Upload your resume to see your real skill gaps compared to industry standards."
-                linkTo="/resume"
-                linkLabel="Upload Resume"
+              <EmptyState
+                icon={FileText}
+                title="No resume analysis yet"
+                description="Upload your PDF resume to see identified skill levels and gaps for your target role."
+                actionLabel="Upload resume"
+                actionTo="/resume"
               />
             )}
-          </div>
+          </Reveal>
 
-          {/* Recommended Courses */}
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-widest">Learning Resources</h2>
-              <span className="text-[10px] text-gray-600">Personalized for YOU</span>
-            </div>
-            {courses.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {courses.map((course, i) => (
-                  <a key={i} href={course.link} target="_blank" rel="noopener noreferrer" className="card p-3 hover:border-primary/30 transition-all group flex flex-col">
-                    <div className="aspect-video w-full rounded-lg overflow-hidden mb-3 bg-gray-900 relative">
-                      {course.thumbnail ? (
-                        <img src={course.thumbnail} alt={course.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-gray-700 italic text-[10px]">No Thumbnail</div>
+          <Reveal i={5} className="flex flex-col space-y-3">
+            <SectionHeading
+              title="Roadmap"
+              linkTo={hasRoadmap ? '/roadmap' : undefined}
+              linkLabel="Full roadmap"
+            />
+            {hasRoadmap ? (
+              <Card className="flex-1 flex flex-col gap-6">
+                <ol className="relative space-y-6">
+                  {roadmapPhases.slice(0, 4).map((phase, idx, arr) => (
+                    <li key={phase.key} className="relative pl-10">
+                      {idx < arr.length - 1 && (
+                        <span className="absolute left-[15px] top-8 -bottom-6 w-px bg-line" aria-hidden="true" />
                       )}
-                      <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                        <div className="w-8 h-8 rounded-full bg-primary/80 flex items-center justify-center">
-                          <svg className="w-4 h-4 text-black ml-0.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
-                        </div>
-                      </div>
-                    </div>
-                    <h3 className="text-xs font-bold text-gray-200 line-clamp-2 mb-1 group-hover:text-primary transition-colors">{course.title}</h3>
-                    <p className="text-[10px] text-gray-500 mt-auto">{course.provider} • {course.skill}</p>
-                  </a>
-                ))}
-              </div>
-            ) : (
-              <div className="card py-16 text-center">
-                <p className="text-xs text-gray-600">Complete a skill test to get course recommendations.</p>
-                <Link to="/quiz" className="mt-4 inline-block btn-secondary text-[10px] py-1.5 px-4">Take Quiz</Link>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Roadmap Progress Section */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-gray-400 uppercase tracking-widest">Roadmap Status</h2>
-            <Link to="/roadmap" className="text-xs text-primary hover:underline">Full Roadmap</Link>
-          </div>
-          {hasRoadmap ? (
-            <div className="card">
-              <div className="flex flex-col md:flex-row gap-6">
-                {learningPath.map((item, i) => (
-                  <div key={i} className="flex-1 relative">
-                    <div className="flex items-center gap-3 mb-3">
-                      <div className={`w-8 h-8 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${
-                        item.status === 'completed' ? 'bg-primary/20 border-primary/40 text-primary' :
-                        item.status === 'in-progress' ? 'bg-blue-500/20 border-blue-500/40 text-blue-400' :
-                        'bg-gray-900 border-gray-800 text-gray-600'
-                      }`}>
-                        {item.status === 'completed' ? (
-                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+                      <span
+                        className={`absolute left-0 top-0 w-8 h-8 rounded-full border-2 flex items-center justify-center text-xs font-semibold ${
+                          phase.status === 'completed'
+                            ? 'bg-success border-success text-accent-fg'
+                            : phase.status === 'in-progress' || phase === activePhase
+                              ? 'bg-highlight border-highlight text-highlight-fg'
+                              : 'bg-surface border-line text-muted'
+                        }`}
+                      >
+                        {phase.status === 'completed' ? (
+                          <Check className="w-4 h-4" strokeWidth={2.25} />
                         ) : (
-                          <span className="text-[10px] font-bold">{i + 1}</span>
+                          phase.phaseNumber
                         )}
+                      </span>
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-ink">{phase.title}</p>
+                            <p className="text-xs text-muted">
+                              {phase.duration ? `${phase.duration} · ` : ''}
+                              {phase.completedCount}/{phase.totalCount} tasks
+                            </p>
+                          </div>
+                          <Badge
+                            variant={
+                              phase.status === 'completed' ? 'success' : phase.status === 'in-progress' ? 'accent' : 'neutral'
+                            }
+                          >
+                            {phase.progress}%
+                          </Badge>
+                        </div>
+                        <ProgressBar
+                          value={phase.progress}
+                          tone={phase.status === 'completed' ? 'success' : 'accent'}
+                          label={`Phase ${phase.phaseNumber} completion`}
+                        />
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-[10px] text-gray-600 uppercase tracking-wider">{item.phase}</p>
-                        <h3 className="text-sm font-semibold text-white truncate">{item.title}</h3>
-                      </div>
-                    </div>
-                    {item.status === 'in-progress' && (
-                      <div className="w-full bg-gray-900 rounded-full h-1 mt-1">
-                        <div className="h-full bg-blue-500 rounded-full transition-all duration-1000" style={{ width: `${item.progress}%` }} />
+                    </li>
+                  ))}
+                </ol>
+
+                {upNextTask && (
+                  <div className="mt-auto rounded-xl bg-tint-yellow border border-line p-4 space-y-2">
+                    <p className="text-xs font-medium text-muted">Up next in phase {activePhase.phaseNumber}</p>
+                    <p className="text-sm font-semibold text-ink">{upNextTask.title}</p>
+                    {upNextTask.description && (
+                      <p className="text-[13px] text-muted leading-relaxed line-clamp-2">{upNextTask.description}</p>
+                    )}
+                    {Array.isArray(upNextTask.resources) && upNextTask.resources.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {upNextTask.resources.slice(0, 2).map((r, i) => {
+                          const label = typeof r === 'object' && r ? r.name : r
+                          const url = typeof r === 'object' && r ? r.url : null
+                          return url ? (
+                            <a
+                              key={`${label}-${i}`}
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                            >
+                              {label}
+                              <ExternalLink className="w-3 h-3" strokeWidth={1.75} />
+                            </a>
+                          ) : null
+                        })}
                       </div>
                     )}
                   </div>
+                )}
+              </Card>
+            ) : (
+              <EmptyState
+                icon={Map}
+                title="No roadmap yet"
+                description="Generate a structured multi-phase learning roadmap tailored to your skill gaps."
+                actionLabel="Generate roadmap"
+                actionTo="/roadmap"
+              />
+            )}
+          </Reveal>
+        </div>
+
+        {/* Activity heatmap */}
+        <Reveal i={6}>
+          <ActivityCalendar activityDates={progress?.activityDates || []} />
+        </Reveal>
+
+        {/* Jobs + Learning */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+          <Reveal i={7} className="flex flex-col space-y-3">
+            <SectionHeading title="Job matches" linkTo="/jobs" linkLabel="View all" />
+            {jobs.length > 0 ? (
+              <Card padding="p-0" className="flex-1 divide-y divide-line overflow-hidden">
+                {jobs.map(job => (
+                  <div key={job.link || `${job.title}-${job.company}`} className="p-4 flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-sm font-semibold text-ink truncate">{job.title}</p>
+                      <p className="text-xs text-muted truncate">{job.company} · {job.location}</p>
+                      {Array.isArray(job.matchedSkills) && job.matchedSkills.length > 0 && (
+                        <p className="text-xs text-muted">Matched: {job.matchedSkills.slice(0, 3).join(', ')}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
+                      <Badge variant="accent">{job.matchScore}% match</Badge>
+                      <a
+                        href={job.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                      >
+                        View
+                        <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      </a>
+                    </div>
+                  </div>
                 ))}
+              </Card>
+            ) : (
+              <EmptyState
+                icon={Briefcase}
+                title="No job matches yet"
+                description="Add your target career and skills in your profile to see matched job openings."
+                actionLabel="Update profile"
+                actionTo="/profile"
+              />
+            )}
+            <Link
+              to="/job-fit"
+              className="flex items-center justify-between gap-3 rounded-xl bg-surface border border-line p-4 hover:border-accent transition-colors duration-150"
+            >
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-ink">Check a job</p>
+                <p className="text-xs text-muted mt-0.5">
+                  Paste any job description to score keyword overlap against your resume.
+                </p>
               </div>
-            </div>
-          ) : (
-            <EmptyCard
-              icon="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"
-              title="No Roadmap Yet"
-              desc="Generate a personalized learning roadmap based on your current level and goals."
-              linkTo="/roadmap"
-              linkLabel="Generate Roadmap"
-            />
-          )}
+              <ArrowRight className="w-4 h-4 text-accent flex-shrink-0" strokeWidth={1.75} />
+            </Link>
+          </Reveal>
+
+          <Reveal i={8} className="flex flex-col space-y-3">
+            <SectionHeading title="Learning picks" />
+            {courses.length > 0 ? (
+              <Card padding="p-0" className="flex-1 divide-y divide-line overflow-hidden">
+                {courses.map(course => (
+                  <a
+                    key={course.link || course.title}
+                    href={course.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-4 flex items-center gap-3.5 hover:bg-subtle/60 transition-colors duration-150"
+                  >
+                    {course.thumbnail ? (
+                      <img
+                        src={course.thumbnail}
+                        alt=""
+                        className="w-24 aspect-video object-cover rounded-lg border border-line flex-shrink-0"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="w-24 aspect-video rounded-lg border border-line bg-subtle flex items-center justify-center text-muted flex-shrink-0">
+                        <BookOpen className="w-5 h-5" strokeWidth={1.75} />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-sm font-medium text-ink line-clamp-2">{course.title}</p>
+                      <p className="text-xs text-muted truncate">
+                        {course.provider}{course.skill ? ` · ${course.skill}` : ''}
+                      </p>
+                    </div>
+                    <ExternalLink className="w-4 h-4 text-muted flex-shrink-0" strokeWidth={1.75} />
+                  </a>
+                ))}
+              </Card>
+            ) : (
+              <EmptyState
+                icon={BookOpen}
+                title="No learning picks yet"
+                description="Complete your profile or take a skill quiz to get curated learning videos."
+                actionLabel="Take skill quiz"
+                actionTo="/quiz"
+              />
+            )}
+          </Reveal>
         </div>
       </div>
     </DashboardLayout>

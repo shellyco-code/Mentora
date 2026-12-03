@@ -1,5 +1,17 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
+import {
+  Check,
+  CheckCircle2,
+  XCircle,
+  ChevronDown,
+  ChevronUp,
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight
+} from 'lucide-react'
 import DashboardLayout from '../components/layout/DashboardLayout'
+import ReadinessRing from '../components/dashboard/ReadinessRing'
+import { Button, Card, Badge, ProgressBar, PageHeader, CardSkeleton } from '../components/ui'
 import { quizAPI, profileAPI } from '../services/api'
 
 const MAX_CLIENT_RETRIES = 2
@@ -7,30 +19,33 @@ const RETRY_DELAY_MS = 1500
 
 const Quiz = () => {
   const [questions, setQuestions] = useState([])
+  const [quizId, setQuizId] = useState(null)
   const [current, setCurrent] = useState(0)
   const [answers, setAnswers] = useState({})
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState(null)
+  const [showReview, setShowReview] = useState(false)
   const [error, setError] = useState(null)
   const [career, setCareer] = useState('Full Stack Developer')
   const [retryCount, setRetryCount] = useState(0)
   const [currentDifficulty, setCurrentDifficulty] = useState('intermediate')
 
-  useEffect(() => { fetchQuestions() }, [])
-
   const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
-  const fetchQuestions = async (retries = 0) => {
+  const fetchQuestions = useCallback(async (retries = 0) => {
+    let retrying = false
     setLoading(true)
     setError(null)
     setRetryCount(retries)
     setQuestions([])
+    setQuizId(null)
     setResult(null)
+    setShowReview(false)
     setCurrent(0)
     setAnswers({})
+
     try {
-      // get career from profile, fall back gracefully
       let targetCareer = 'Full Stack Developer'
       try {
         const profileRes = await profileAPI.get()
@@ -44,35 +59,91 @@ const Quiz = () => {
 
       const res = await quizAPI.getQuestions(targetCareer)
       const qs = res.data?.questions
+      const id = res.data?.quizId
       const diff = res.data?.difficulty || 'intermediate'
 
-      if (!qs || !Array.isArray(qs) || qs.length === 0) {
+      if (!qs || !Array.isArray(qs) || qs.length === 0 || !id) {
         throw new Error('No questions returned from server')
       }
       setQuestions(qs)
+      setQuizId(id)
       setCurrentDifficulty(diff)
     } catch (err) {
-      console.error(`Quiz load error (attempt ${retries + 1}):`, err)
-
-      // Auto-retry before showing error
-      if (retries < MAX_CLIENT_RETRIES) {
+      // Only retry transient failures (network or 5xx). Never retry 4xx such as rate limits.
+      const status = err.response?.status
+      const transient = !status || status >= 500
+      if (transient && retries < MAX_CLIENT_RETRIES) {
+        retrying = true
         setRetryCount(retries + 1)
         await delay(RETRY_DELAY_MS)
         return fetchQuestions(retries + 1)
       }
-
       setError(err.response?.data?.error || err.message || 'Failed to load questions. Please try again.')
     } finally {
-      setLoading(false)
+      if (!retrying) {
+        setLoading(false)
+      }
     }
-  }
+  }, [])
 
-  const handleAnswer = (qId, answer) => setAnswers(prev => ({ ...prev, [qId]: answer }))
+  // React StrictMode runs effects twice in development; fetch only once per mount.
+  const didInit = useRef(false)
+  useEffect(() => {
+    if (didInit.current) return
+    didInit.current = true
+    fetchQuestions(0)
+  }, [fetchQuestions])
+
+  const handleAnswer = useCallback((qId, answer) => {
+    setAnswers(prev => ({ ...prev, [qId]: answer }))
+  }, [])
+
+  // Keyboard shortcuts: 1-4 to pick options, ArrowLeft / ArrowRight to move between questions
+  useEffect(() => {
+    if (loading || submitting || result || questions.length === 0) return
+
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return
+
+      const q = questions[current]
+      if (!q) return
+
+      if (['1', '2', '3', '4'].includes(e.key)) {
+        const idx = Number(e.key) - 1
+        if (q.options?.[idx]) {
+          e.preventDefault()
+          handleAnswer(q.id, q.options[idx])
+        }
+      } else if (e.key === 'ArrowLeft' && current > 0) {
+        e.preventDefault()
+        setCurrent(c => Math.max(0, c - 1))
+      } else if (e.key === 'ArrowRight' && current < questions.length - 1) {
+        e.preventDefault()
+        setCurrent(c => Math.min(questions.length - 1, c + 1))
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [loading, submitting, result, questions, current, handleAnswer])
+
+  const handleRestart = () => {
+    const answered = questions.filter(question => Boolean(answers[question.id])).length
+    if (!result && answered > 0) {
+      const confirmed = window.confirm(
+        `You have answered ${answered} of ${questions.length} questions. Start a new quiz and discard current answers?`
+      )
+      if (!confirmed) return
+    }
+    fetchQuestions(0)
+  }
 
   const handleSubmit = async () => {
     setSubmitting(true)
+    setError(null)
     try {
-      const res = await quizAPI.submit({ answers, questions })
+      const res = await quizAPI.submit({ quizId, answers })
       setResult(res.data)
     } catch (err) {
       setError(err.response?.data?.error || 'Failed to submit quiz. Please try again.')
@@ -81,198 +152,334 @@ const Quiz = () => {
     }
   }
 
-  // ── Loading ──────────────────────────────────────────────────────
-  if (loading) return (
-    <DashboardLayout>
-      <div className="flex flex-col items-center justify-center h-64 gap-3">
-        <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-        <p className="text-sm text-gray-500">
-          {retryCount > 0
-            ? `Retrying... (attempt ${retryCount + 1})`
-            : `Generating questions for ${career}...`}
-        </p>
-      </div>
-    </DashboardLayout>
-  )
-
-  // ── Error (no questions loaded) ──────────────────────────────────
-  if (error && questions.length === 0) return (
-    <DashboardLayout>
-      <div className="max-w-2xl mx-auto space-y-4">
-        <div>
-          <h1 className="page-heading">Skill Assessment</h1>
-          <p className="page-subheading">Answer all questions to get your personalised roadmap</p>
+  // Loading state
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <div className="max-w-2xl mx-auto space-y-5">
+          <PageHeader
+            title="Skill assessment"
+            subtitle={
+              retryCount > 0
+                ? `Retrying quiz generation (attempt ${retryCount + 1})...`
+                : `Preparing questions for ${career}...`
+            }
+          />
+          <CardSkeleton lines={5} />
         </div>
-        <div className="card text-center py-12">
-          <div className="w-14 h-14 rounded-full bg-red-900/20 border border-red-700/30 flex items-center justify-center mx-auto mb-4">
-            <svg className="w-6 h-6 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          </div>
-          <p className="text-white font-medium mb-1">Failed to load questions</p>
-          <p className="text-sm text-gray-500 mb-6">{error}</p>
-          <button onClick={() => fetchQuestions(0)} className="btn-primary">
-            Try Again
-          </button>
+      </DashboardLayout>
+    )
+  }
+
+  // Load error or empty state
+  if (error || questions.length === 0) {
+    return (
+      <DashboardLayout>
+        <div className="max-w-2xl mx-auto space-y-6">
+          <PageHeader
+            title="Skill assessment"
+            subtitle="Benchmark your practical knowledge for your target role."
+          />
+          <Card className="text-center py-12 space-y-4">
+            <div className="w-11 h-11 rounded-lg bg-danger/10 border border-danger/25 flex items-center justify-center mx-auto text-danger">
+              <AlertCircle className="w-5 h-5" strokeWidth={1.75} />
+            </div>
+            <div className="space-y-1">
+              <h2 className="font-serif text-xl font-medium text-ink">Failed to load questions</h2>
+              <p className="text-sm text-muted max-w-md mx-auto">
+                {error || 'No quiz questions were returned. Please try again.'}
+              </p>
+            </div>
+            <div>
+              <Button onClick={() => fetchQuestions(0)}>Try again</Button>
+            </div>
+          </Card>
         </div>
-      </div>
-    </DashboardLayout>
-  )
+      </DashboardLayout>
+    )
+  }
 
-  // ── Results ──────────────────────────────────────────────────────
-  if (result) return (
-    <DashboardLayout>
-      <div className="max-w-2xl mx-auto space-y-4">
-        <h1 className="page-heading">Quiz Results</h1>
+  // Results state
+  if (result) {
+    const correctTotal = result.correctCount ?? result.review?.filter(r => r.isCorrect).length ?? 0
+    const questionTotal = result.total ?? result.review?.length ?? questions.length
 
-        <div className="card text-center py-8" style={{ background: 'linear-gradient(135deg, rgba(0,255,204,0.05), transparent)' }}>
-          <div className="inline-flex items-center justify-center w-24 h-24 rounded-full border-4 border-primary/40 mb-4">
-            <span className="text-3xl font-bold text-primary">{result.score}%</span>
+    return (
+      <DashboardLayout>
+        <div className="max-w-3xl mx-auto space-y-6">
+          <PageHeader
+            title="Quiz results"
+            subtitle={`${career} · ${currentDifficulty.charAt(0).toUpperCase() + currentDifficulty.slice(1)} level`}
+          />
+
+          <Card className="reveal bg-tint-blue flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+            <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
+              <ReadinessRing value={result.score} size={136} />
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted">Skill quiz score</p>
+                <p className="font-serif text-2xl font-medium text-ink leading-tight">
+                  {result.score >= 70 ? 'Strong foundation' : result.score >= 40 ? 'Developing skills' : 'Needs fundamentals review'}
+                </p>
+                <p className="text-sm text-muted">
+                  {correctTotal} of {questionTotal} questions answered correctly
+                </p>
+              </div>
+            </div>
+            <Badge
+              variant={result.score >= 70 ? 'success' : result.score >= 40 ? 'warning' : 'danger'}
+              className="self-center sm:self-start flex-shrink-0"
+            >
+              {result.score >= 70 ? 'Strong foundation' : result.score >= 40 ? 'Developing' : 'Needs review'}
+            </Badge>
+          </Card>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+            <Card className="space-y-3">
+              <h2 className="font-serif text-lg font-medium text-ink">Strengths</h2>
+              <ul className="space-y-2">
+                {result.strengths?.map((s, i) => (
+                  <li key={`${s}-${i}`} className="flex items-start gap-2.5 text-sm text-ink">
+                    <Check className="w-4 h-4 text-success mt-0.5 flex-shrink-0" strokeWidth={1.75} />
+                    <span>{s}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+
+            <Card className="space-y-3">
+              <h2 className="font-serif text-lg font-medium text-ink">Areas to improve</h2>
+              <ul className="space-y-2">
+                {result.weaknesses?.map((w, i) => (
+                  <li key={`${w}-${i}`} className="flex items-start gap-2.5 text-sm text-ink">
+                    <ArrowRight className="w-4 h-4 text-warning mt-0.5 flex-shrink-0" strokeWidth={1.75} />
+                    <span>{w}</span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
           </div>
-          <p className="text-white font-semibold text-lg">Quiz Complete</p>
-          <div className="flex items-center justify-center gap-2 mt-1">
-            <p className="text-gray-500 text-sm">{career}</p>
-            <span className="w-1 h-1 rounded-full bg-gray-700" />
-            <p className="text-primary text-sm font-medium capitalize">{currentDifficulty} Level</p>
+
+          {result.recommendations?.length > 0 && (
+            <Card className="space-y-3">
+              <h2 className="font-serif text-lg font-medium text-ink">Recommendations</h2>
+              <ul className="space-y-2">
+                {result.recommendations.map((r, i) => (
+                  <li key={`${r}-${i}`} className="text-sm text-muted leading-relaxed">
+                    • {r}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+
+          {Array.isArray(result.review) && result.review.length > 0 && (
+            <Card>
+              <button
+                type="button"
+                onClick={() => setShowReview(prev => !prev)}
+                aria-expanded={showReview}
+                className="w-full flex items-center justify-between text-left text-base font-medium text-ink min-h-[44px]"
+              >
+                <span>
+                  Review answers ({correctTotal}/{result.review.length} correct)
+                </span>
+                {showReview ? (
+                  <ChevronUp className="w-4 h-4 text-muted" strokeWidth={1.75} />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-muted" strokeWidth={1.75} />
+                )}
+              </button>
+
+              {showReview && (
+                <div className="mt-4 pt-4 border-t border-line space-y-3">
+                  {result.review.map((item, idx) => (
+                    <div key={item.id || idx} className="p-4 rounded-xl border border-line bg-canvas space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="text-sm font-medium text-ink">
+                          {idx + 1}. {item.question}
+                        </p>
+                        <Badge variant={item.isCorrect ? 'success' : 'danger'} className="flex-shrink-0">
+                          {item.isCorrect ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                              Correct
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="w-3.5 h-3.5" strokeWidth={1.75} />
+                              Incorrect
+                            </>
+                          )}
+                        </Badge>
+                      </div>
+                      {item.topic && <p className="text-xs text-muted">Topic: {item.topic}</p>}
+                      <div className="text-[13px] space-y-1 pt-1">
+                        <p className="text-muted">
+                          Your answer: <span className="font-medium text-ink">{item.yourAnswer || 'No answer selected'}</span>
+                        </p>
+                        {!item.isCorrect && (
+                          <p className="text-success">
+                            Correct answer: <span className="font-medium">{item.correctAnswer}</span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          )}
+
+          <div className="flex flex-col sm:flex-row gap-3">
+            <Button variant="secondary" onClick={handleRestart} className="flex-1">
+              {result.score > 80
+                ? 'Take next challenge'
+                : result.score > 40
+                  ? 'Retake to improve score'
+                  : 'Retry fundamentals'}
+            </Button>
+            <Button to="/roadmap" className="flex-1">
+              View roadmap
+            </Button>
+            <Button to="/job-fit" variant="secondary" className="flex-1">
+              Check job fit
+            </Button>
           </div>
         </div>
+      </DashboardLayout>
+    )
+  }
 
-        <div className="grid sm:grid-cols-2 gap-4">
-          <div className="card">
-            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-widest mb-3">Strengths</h3>
-            <ul className="space-y-2">
-              {result.strengths?.map((s, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-gray-300">
-                  <span className="text-primary mt-0.5 flex-shrink-0">✓</span> {s}
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="card">
-            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-widest mb-3">Areas to Improve</h3>
-            <ul className="space-y-2">
-              {result.weaknesses?.map((w, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-gray-300">
-                  <span className="text-yellow-500 mt-0.5 flex-shrink-0">→</span> {w}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        {result.recommendations?.length > 0 && (
-          <div className="card">
-            <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-widest mb-3">Recommendations</h3>
-            <ul className="space-y-2">
-              {result.recommendations.map((r, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-gray-300">
-                  <span className="text-primary/60 mt-0.5 flex-shrink-0">•</span> {r}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <div className="flex gap-3">
-          <button onClick={() => fetchQuestions(0)} className="btn-secondary flex-1 text-sm">
-            {result.score > 80 ? 'Level Up: Next Challenge 🚀' : 
-             result.score > 40 ? 'Improve Your Score 📈' : 'Retry Basics 🔄'}
-          </button>
-          <a href="/roadmap" className="btn-primary flex-1 text-sm text-center">
-            View Roadmap →
-          </a>
-        </div>
-      </div>
-    </DashboardLayout>
-  )
-
-  // ── Quiz ─────────────────────────────────────────────────────────
+  // Active quiz view
   const q = questions[current]
   const progressPct = questions.length > 0 ? ((current + 1) / questions.length) * 100 : 0
-  const allAnswered = questions.length > 0 && Object.keys(answers).length === questions.length
+  const answeredCount = questions.filter(question => Boolean(answers[question.id])).length
+  const allAnswered = questions.length > 0 && answeredCount === questions.length
 
   return (
     <DashboardLayout>
-      <div className="max-w-2xl mx-auto space-y-4">
-        <div>
-          <h1 className="page-heading">Skill Assessment</h1>
-          <p className="page-subheading">Answer all questions to get your personalised roadmap</p>
-        </div>
+      <div className="max-w-2xl mx-auto space-y-5">
+        <PageHeader
+          title="Skill assessment"
+          subtitle={`${career} · ${currentDifficulty.charAt(0).toUpperCase() + currentDifficulty.slice(1)} level`}
+          actions={
+            <Button variant="secondary" size="sm" onClick={handleRestart} disabled={submitting}>
+              New quiz
+            </Button>
+          }
+        />
 
         {error && (
-          <div className="p-3 rounded-lg bg-red-900/20 border border-red-700/40 text-red-400 text-sm">{error}</div>
+          <div role="alert" className="p-3.5 rounded-xl bg-danger/10 border border-danger/25 text-danger text-sm">
+            {error}
+          </div>
         )}
 
-        <div className="card">
-          {/* Progress */}
-          <div className="flex items-center justify-between text-xs text-gray-600 mb-2">
-            <span>Question {current + 1} of {questions.length}</span>
-            <span>{Math.round(progressPct)}% complete</span>
+        <Card className="space-y-5">
+          <div className="space-y-2" aria-live="polite">
+            <div className="flex items-center justify-between text-[13px] text-muted">
+              <span>Question {current + 1} of {questions.length}</span>
+              <span>{answeredCount} of {questions.length} answered</span>
+            </div>
+            <ProgressBar value={progressPct} label={`Question ${current + 1} of ${questions.length}`} />
           </div>
-          <div className="w-full bg-gray-900 rounded-full h-1 mb-6">
-            <div className="h-1 rounded-full bg-primary transition-all duration-300"
-              style={{ width: `${progressPct}%` }} />
-          </div>
-
-          {/* Topic badge */}
-          {q?.topic && (
-            <span className="badge bg-primary/10 border border-primary/20 text-primary text-xs mb-3 inline-block">
-              {q.topic}
-            </span>
-          )}
-
-          <h2 className="text-base font-semibold text-white mb-4 leading-relaxed">{q?.question}</h2>
 
           <div className="space-y-2">
+            {q?.topic && <Badge variant="accent">{q.topic}</Badge>}
+            <h2 className="font-serif text-xl font-medium text-ink leading-snug pt-1">
+              {q?.question}
+            </h2>
+          </div>
+
+          <div className="space-y-2.5" role="radiogroup" aria-label={q?.question}>
             {q?.options?.map((opt, i) => {
               const selected = answers[q.id] === opt
               return (
-                <button key={i} onClick={() => handleAnswer(q.id, opt)}
-                  className={`w-full text-left px-4 py-3 rounded-lg border text-sm transition-all ${selected
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-gray-800 text-gray-300 hover:border-gray-700 hover:bg-gray-900'
-                    }`}>
-                  <span className="font-mono text-xs mr-3 opacity-50">{String.fromCharCode(65 + i)}.</span>
-                  {opt}
+                <button
+                  key={`${q.id}-${opt}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={submitting}
+                  onClick={() => handleAnswer(q.id, opt)}
+                  className={`w-full text-left px-4 py-3.5 min-h-[48px] rounded-xl border text-[15px] transition-colors duration-150 flex items-start gap-3 disabled:opacity-60 ${
+                    selected
+                      ? 'border-accent bg-accent/10 text-ink font-medium'
+                      : 'border-line bg-canvas text-ink hover:bg-subtle'
+                  }`}
+                >
+                  <span className={`text-xs font-medium px-2 py-0.5 rounded border mt-0.5 flex-shrink-0 ${
+                    selected ? 'border-accent bg-accent text-accent-fg' : 'border-line bg-surface text-muted'
+                  }`}>
+                    {i + 1}
+                  </span>
+                  <span className="leading-snug">{opt}</span>
                 </button>
               )
             })}
           </div>
 
-          <div className="flex justify-between mt-6">
-            <button onClick={() => setCurrent(c => c - 1)} disabled={current === 0}
-              className="btn-secondary disabled:opacity-30 text-sm py-2 px-4">
-              ← Previous
-            </button>
+          <p className="text-xs text-muted">
+            Keyboard shortcuts: keys 1–4 select an option; left and right arrows switch questions.
+          </p>
+
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-line">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setCurrent(c => c - 1)}
+              disabled={current === 0 || submitting}
+            >
+              <ArrowLeft className="w-4 h-4" strokeWidth={1.75} />
+              Previous
+            </Button>
 
             {current === questions.length - 1 ? (
-              <button onClick={handleSubmit}
-                disabled={submitting || !allAnswered}
-                className="btn-primary disabled:opacity-50 text-sm flex items-center gap-2">
-                {submitting && <div className="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin" />}
-                {submitting ? 'Submitting...' : `Submit Quiz (${Object.keys(answers).length}/${questions.length})`}
-              </button>
+              <Button
+                onClick={handleSubmit}
+                loading={submitting}
+                disabled={!allAnswered}
+              >
+                {submitting ? 'Submitting...' : `Submit quiz (${answeredCount}/${questions.length})`}
+              </Button>
             ) : (
-              <button onClick={() => setCurrent(c => c + 1)} className="btn-primary text-sm py-2 px-4">
-                Next →
-              </button>
+              <Button
+                size="sm"
+                onClick={() => setCurrent(c => c + 1)}
+                disabled={submitting}
+              >
+                Next
+                <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+              </Button>
             )}
           </div>
-        </div>
+        </Card>
 
-        {/* Answer progress dots */}
-        <div className="flex flex-wrap gap-1.5 justify-center">
-          {questions.map((q, i) => (
-            <button key={i} onClick={() => setCurrent(i)}
-              className={`w-6 h-6 rounded text-xs font-medium transition-all ${i === current
-                ? 'bg-primary text-black'
-                : answers[q.id]
-                  ? 'bg-primary/20 border border-primary/30 text-primary'
-                  : 'bg-gray-900 border border-gray-800 text-gray-600'
-                }`}>
-              {i + 1}
-            </button>
-          ))}
+        {/* Question navigation dots */}
+        <div className="flex flex-wrap gap-2 justify-center" aria-label="Question navigator">
+          {questions.map((question, i) => {
+            const isCurrent = i === current
+            const isAnswered = Boolean(answers[question.id])
+            return (
+              <button
+                key={question.id}
+                type="button"
+                disabled={submitting}
+                onClick={() => setCurrent(i)}
+                aria-label={`Go to question ${i + 1}${isAnswered ? ', answered' : ''}`}
+                aria-current={isCurrent ? 'step' : undefined}
+                className={`w-11 h-11 sm:w-9 sm:h-9 rounded-lg text-xs font-medium transition-colors duration-150 border disabled:opacity-50 ${
+                  isCurrent
+                    ? 'bg-accent text-accent-fg border-accent'
+                    : isAnswered
+                      ? 'bg-accent/10 border-accent/30 text-accent'
+                      : 'bg-surface border-line text-muted hover:text-ink'
+                }`}
+              >
+                {i + 1}
+              </button>
+            )
+          })}
         </div>
       </div>
     </DashboardLayout>
