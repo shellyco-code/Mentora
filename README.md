@@ -1,25 +1,28 @@
 # Mentora
 
-**Mentora** is a full-stack career planning and skill-gap coaching web application. Upload your PDF resume, compare it directly against job descriptions with deterministic scoring, benchmark your knowledge with server-graded quizzes, and track a personalized multi-phase study roadmap.
+A career planning and skill-gap web app built with React, Vite, Express, Firebase, and Groq (`llama-3.3-70b-versatile`). Upload a PDF resume, check how well it fits a specific job description before applying, benchmark your knowledge with server-graded quizzes, and track a multi-phase study roadmap.
 
-## Live Demo
-
-- **Web App:** `<LIVE_URL>`
-- **Demo Account:** `<DEMO_EMAIL>` / `<DEMO_PASSWORD>`
+- **Live App:** https://mentora-liard-omega.vercel.app
+- **Demo Account:** `<DEMO_EMAIL_PENDING>` / `<DEMO_PASSWORD_PENDING>` *(Create a dedicated Firebase Email/Password account with a sample profile and uploaded PDF resume before sharing publicly.)*
 
 > [!NOTE]
-> The API server may sleep on free-tier hosting after inactivity. The client displays a non-blocking *"Waking up the server…"* notice if the first request takes longer than 8 seconds.
+> Free-tier API hosting sleeps after inactivity. The client displays a non-blocking *"Waking up the server…"* toast if the first request takes longer than 8 seconds and clears it once the server responds.
 
 ---
 
-## Key Features
+## Why I built it
 
-- **Job Fit Analyzer:** Paste any real job description (`200–8,000` chars) to run a deterministic skill/alias overlap check against your resume and profile, inspect weighted missing requirements, and receive AI rephrasing suggestions grounded strictly in your existing experience (stores last 10 checks).
-- **PDF Resume Analysis:** Upload a PDF resume (up to 5 MB and 5 pages) parsed server-side with `pdf-parse`, stored privately in Firebase Storage (short-lived 7-day signed URLs), and analyzed for proficiency levels and ranked skill gaps.
-- **Adaptive Skill Quizzes:** Multiple-choice assessments calibrated to your target role and previous score, stored and graded strictly on the server via `quizSessions`, with collapsible per-question review.
-- **Phased Study Roadmaps:** Multi-phase roadmaps tailored to your quiz results and skill gaps with optimistic task checkboxes and completion tracking.
-- **Daily Tasks & Activity Streak:** Focused daily study tasks pulled from your active roadmap phases, with a 12-week UTC activity calendar and streak calculation.
-- **Job & Learning Recommendations:** Real job listings from the Adzuna API matched against your skills (cached 6h) and curated tutorial videos via YouTube Data API v3 (cached 24h).
+When preparing for software and cloud engineering roles, it is hard to tell which gaps in a job posting actually matter relative to what you already have on your resume. Most AI career tools either wrap a generic chat prompt or invent impressive-sounding bullet points you never did. I built Mentora so the scoring and skill-gap extraction stay deterministic in plain code, quizzes are graded on the server instead of trusting the browser, and any AI writing advice is restricted to rephrasing experience you actually wrote down.
+
+---
+
+## Features
+
+- **Job Fit Analyzer (`/job-fit`):** Paste a job description (`200–8,000` characters) to run deterministic keyword and alias matching against your uploaded resume text and saved skills, rank missing requirements by frequency, and get AI bullet-rephrasing advice strictly from existing experience (saves last 10 checks in Firestore).
+- **PDF Resume Analysis (`/resume`):** Upload a PDF (up to 5 MB and 5 pages, parsed with `pdf-parse`, stored privately in Firebase Storage with 7-day signed URLs) for skill extraction, proficiency bars, and importance-ranked gaps.
+- **Server-Graded Quizzes (`/quiz`):** Multiple-choice quizzes tailored to your target role and previous score (`beginner` / `intermediate` / `advanced`). `correctAnswer` is withheld from the client; grading runs server-side against `quizSessions` by question ID, with collapsible answer review afterward.
+- **Phased Roadmaps & Daily Tasks (`/roadmap`, `/progress`):** Multi-phase study roadmaps with optimistic task toggles, daily task checklists drawn from active phases, and a 12-week UTC activity calendar and streak.
+- **Job & Learning Recommendations (`/jobs`):** Listings from the Adzuna API scored deterministically against your skills (cached 6h) and YouTube Data API v3 course picks (cached 24h, HTML entities decoded).
 
 ---
 
@@ -28,65 +31,56 @@
 ```mermaid
 flowchart LR
   Client["React 18 Client (Vite + Tailwind)"] -->|Firebase ID Token + JSON| API["Express 4 API (server/)"]
-  Client -->|Sign In / Sign Up| Auth["Firebase Authentication"]
-  API -->|Verify JWT & Admin Reads/Writes| Auth
+  Client -->|Email/Password & Google Auth| Auth["Firebase Authentication"]
+  API -->|Verify JWT & Admin Access| Auth
   API --> Firestore["Cloud Firestore"]
   API --> Storage["Firebase Cloud Storage (Private PDFs)"]
-  API -->|Prompts & JSON Enrichment| Groq["Groq API (Llama 3.3 70B)"]
+  API -->|JSON Prompts & Enrichment| Groq["Groq API (llama-3.3-70b-versatile)"]
   API -->|Role Search| Adzuna["Adzuna Jobs API"]
-  API -->|Learning Videos| YouTube["YouTube Data API v3"]
+  API -->|Tutorial Search| YouTube["YouTube Data API v3"]
 ```
 
 ---
 
 ## Tech Stack
 
-- **Frontend:** React 18, Vite, Tailwind CSS 3, React Router 6, Lucide React, React Hot Toast, Axios, Three.js (lazy-loaded hero & journey canvas), Firebase Auth SDK
-- **Backend:** Node.js (ESM), Express 4, `firebase-admin` (Firestore + Storage + Auth), Groq API via `openai` SDK (`llama-3.3-70b-versatile`), `zod`, `pino` & `pino-http`, `helmet`, `express-rate-limit`, `multer`, `pdf-parse`
-- **Testing & CI:** Node built-in test runner (`node --test`), GitHub Actions CI (server tests, client build, non-blocking `npm audit`)
+- **Frontend:** React 18, Vite 5, Tailwind CSS 3, React Router 6, Lucide React, React Hot Toast, Axios, Three.js (lazy-loaded hero wave and 3D scroll journey), Firebase Auth SDK
+- **Backend:** Node.js (ESM, `>=18`), Express 4, `firebase-admin` (Auth, Firestore, Storage), Groq API via the `openai` SDK (`llama-3.3-70b-versatile`), `zod`, `pino` + `pino-http`, `helmet`, `express-rate-limit`, `multer`, `pdf-parse`
+- **Testing & CI:** Node built-in test runner (`node --test` for helpers, Zod schemas, and mocked-Firebase/Groq Express routes) and GitHub Actions (`.github/workflows/ci.yml`)
 
 ---
 
-## Environment Variables
+## Screenshots
 
-Configure environment files locally using [server/.env.example](server/.env.example) and [client/.env.example](client/.env.example). Never commit `.env` or Firebase service account keys.
+These screenshots are present in [`docs/screenshots/`](docs/screenshots):
 
-### Server (`server/.env`)
+| Landing Hero (`1440px`) | 3D Scroll Journey (`1440px`) |
+| --- | --- |
+| ![Landing Hero](docs/screenshots/landing.png) | ![Scroll Journey](docs/screenshots/scroll-journey.png) |
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `PORT` | No | Express port (defaults to `5000`) |
-| `NODE_ENV` | No | `development` or `production` |
-| `LOG_LEVEL` | No | Pino log level (`debug` in dev, `info` in prod by default) |
-| `CLIENT_URL` | Prod: Yes | Comma-separated CORS origin allowlist (required when `NODE_ENV=production`) |
-| `FIREBASE_SERVICE_ACCOUNT` | Yes* | Inline Firebase Admin service account JSON string |
-| `FIREBASE_SERVICE_ACCOUNT_PATH` | Yes* | Path to local `serviceAccountKey.json` fallback |
-| `FIREBASE_STORAGE_BUCKET` | Yes | Firebase Storage bucket identifier |
-| `GROQ_API_KEY` | Yes | Groq API key for Llama 3.3 70B |
-| `ADZUNA_APP_ID` | Optional | Adzuna application ID (falls back to AI listings when omitted) |
-| `ADZUNA_APP_KEY` | Optional | Adzuna application key |
-| `ADZUNA_COUNTRY` | Optional | Adzuna country code (default `in`) |
-| `YOUTUBE_API_KEY` | Optional | YouTube Data API v3 key (falls back to search links when omitted) |
+Authenticated workspace screenshots (`docs/screenshots/dashboard.png`, `docs/screenshots/quiz-results.png`, `docs/screenshots/roadmap.png`, and `docs/screenshots/job-fit.png`) still need to be captured while signed in to the deployed app.
 
-### Client (`client/.env`)
+---
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `VITE_FIREBASE_API_KEY` | Yes | Firebase Web API key |
-| `VITE_FIREBASE_AUTH_DOMAIN` | Yes | Firebase Auth domain |
-| `VITE_FIREBASE_PROJECT_ID` | Yes | Firebase project ID |
-| `VITE_FIREBASE_STORAGE_BUCKET` | Yes | Firebase Storage bucket |
-| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Yes | Firebase messaging sender ID |
-| `VITE_FIREBASE_APP_ID` | Yes | Firebase app ID |
-| `VITE_API_URL` | Yes | Base URL for the Express API (e.g. `http://localhost:5000/api`) |
+## How Matching & Scoring Work
+
+- **Job Fit (`POST /api/jobfit/analyze`):**
+  1. [`extractJobKeywords`](server/utils/jobFitHelpers.js) scans the job description against a curated skill catalog with word-boundary alias normalization (for example `node` → `Node.js`, `js` → `JavaScript`, `postgres` → `PostgreSQL`, `k8s` → `Kubernetes`).
+  2. Each recognized skill receives weight `min(3, mentionCount)` so repeated requirements matter more without letting keyword stuffing break the scale.
+  3. `matchScore = round((matchedWeight / totalWeight) * 100)` (`0–100`, or `0` when no catalog skills match).
+  4. Groq enriches the result with a summary, grounded strengths, and bullet rephrasing advice. If Groq fails or times out, the endpoint still returns HTTP `200` with `aiUnavailable: true` and the deterministic breakdown.
+- **Job Recommendations (`GET /api/jobs/recommendations`):**
+  Computes `matchScore = min(98, round(45 + overlapRatio * 45 + min(matchedCount, 4) * 2))` from your skills appearing in the listing (`50` baseline if no skills are saved).
+- **Dashboard Career Readiness:**
+  Weighted summary of your own activity (`40%` latest quiz score + `40%` roadmap task completion + `20%` profile/resume setup), explicitly framed as a progress tracker rather than a hiring prediction.
 
 ---
 
 ## Rate Limits
 
-All API endpoints are protected by a global rate limiter (`100` requests per `15` minutes per IP). AI-powered endpoints use separate per-user/per-route buckets with `skipFailedRequests: true` so 4xx/5xx responses never consume quota; limits are multiplied by `5x` outside production:
+Global requests are limited to `100` per `15` minutes per IP. AI endpoints use separate per-user, per-route limiters in [`server/server.js`](server/server.js) with `skipFailedRequests: true` (multiplied by `5x` outside production):
 
-| Endpoint | Production Limit (per 10 min) | Development Limit (per 10 min) |
+| Endpoint | Production Limit (per 10 min) | Dev Limit (per 10 min) |
 | --- | --- | --- |
 | `GET /api/quiz/questions` | 20 | 100 |
 | `POST /api/quiz/submit` | 20 | 100 |
@@ -98,60 +92,62 @@ All API endpoints are protected by a global rate limiter (`100` requests per `15
 
 ---
 
-## How Matching & Scoring Work
+## Environment Variables
 
-- **Job Fit (`POST /api/jobfit/analyze`):**
-  1. Extracts canonical tech and role keywords from the job description using word-boundary alias normalization (for example `node` → `Node.js`, `js` → `JavaScript`, `postgres` → `PostgreSQL`, `k8s` → `Kubernetes`).
-  2. Assigns each requirement a weight of `min(3, mentions)` so repeated requirements matter more without letting repetition skew the scale.
-  3. Computes `matchScore = round((matchedWeight / totalWeight) * 100)` (`0–100`; `0` if zero catalog skills are found).
-  4. Sends the deterministic overlap and your resume text to Groq for grounded summary, strengths, and bullet rephrasing advice. If AI is unavailable, HTTP `200` is still returned with `aiUnavailable: true` and the deterministic breakdown intact.
-- **Job Recommendations (`GET /api/jobs/recommendations`):**
-  Scores each listing against your combined profile + resume skills (`matchScore = min(98, round(45 + overlapRatio * 45 + min(matchedCount, 4) * 2))`, defaulting to `50` when no user skills are saved).
-- **Dashboard Career Readiness:**
-  Shows `40%` latest quiz score + `40%` roadmap task completion + `20%` setup completeness (`profile + resume`) as an honest summary of your workspace activity, not a prediction of hiring outcomes.
+Configure local copies from [`server/.env.example`](server/.env.example) and [`client/.env.example`](client/.env.example).
 
----
+### Server (`server/.env`)
 
-## Design Decisions
+| Variable | Required | Description |
+| --- | --- | --- |
+| `PORT` | No | Express port (defaults to `5000`) |
+| `NODE_ENV` | No | `development` or `production` |
+| `LOG_LEVEL` | No | Pino log level (`debug` in dev, `info` in prod by default) |
+| `CLIENT_URL` | Prod: Yes | Comma-separated CORS allowlist (required when `NODE_ENV=production`) |
+| `FIREBASE_SERVICE_ACCOUNT` | Yes* | Inline Firebase Admin service account JSON |
+| `FIREBASE_SERVICE_ACCOUNT_PATH` | Yes* | Local path fallback (`./serviceAccountKey.json`) |
+| `FIREBASE_STORAGE_BUCKET` | Yes | Firebase Storage bucket name |
+| `GROQ_API_KEY` | Yes | Groq API key for `llama-3.3-70b-versatile` |
+| `ADZUNA_APP_ID` | Optional | Adzuna application ID (AI fallback when omitted) |
+| `ADZUNA_APP_KEY` | Optional | Adzuna application key |
+| `ADZUNA_COUNTRY` | Optional | Adzuna country code (default `in`) |
+| `YOUTUBE_API_KEY` | Optional | YouTube Data API v3 key (search-link fallback when omitted) |
 
-- **Server-Side Quiz Grading:** Quiz questions generated for an attempt are saved in `quizSessions` without exposing `correctAnswer` to the client; `POST /api/quiz/submit` grades answers strictly on the server by question ID.
-- **No Fake Data Fallbacks:** If AI generation fails on roadmap or daily tasks, the backend returns a clearly labeled preview (`isFallback: true`) without writing sample data into Firestore. When Groq fails on Job Fit enrichment, only the deterministic keyword analysis is returned (`aiUnavailable: true`).
-- **Response Caching:** Adzuna job results are cached in Firestore for `6 hours` per user/role, and YouTube learning picks for `24 hours` with HTML entity decoding.
-- **Strict Validation & Zero Client DB Exposure:** Critical write routes validate bodies and query params with `zod`, returning structured `{ error, details }` 400 responses. Logs use `pino` / `pino-http` with request IDs (`X-Request-Id`) and field redaction for tokens, resume text, and job descriptions. Client Firestore/Storage rules deny all direct access.
+### Client (`client/.env`)
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `VITE_FIREBASE_API_KEY` | Yes | Firebase Web API key |
+| `VITE_FIREBASE_AUTH_DOMAIN` | Yes | Firebase Auth domain |
+| `VITE_FIREBASE_PROJECT_ID` | Yes | Firebase project ID |
+| `VITE_FIREBASE_STORAGE_BUCKET` | Yes | Firebase Storage bucket |
+| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Yes | Firebase messaging sender ID |
+| `VITE_FIREBASE_APP_ID` | Yes | Firebase app ID |
+| `VITE_API_URL` | Yes | Express API base URL (e.g. `http://localhost:5000/api`) |
 
 ---
 
 ## Running Locally & Testing
 
-### 1. Install and Run Server
 ```bash
+# 1. Server
 cd server
 npm install
-# Copy .env.example -> .env and fill credentials + serviceAccountKey.json
 npm run dev
-```
 
-### 2. Install and Run Client
-```bash
+# 2. Client (in a second terminal)
 cd client
 npm install
-# Copy .env.example -> .env and fill Firebase Web config + VITE_API_URL
 npm run dev
+
+# 3. Tests and production build check
+cd server && npm test
+cd client && npm run build
 ```
 
-### 3. Run Tests & Production Build
-```bash
-# Server unit tests (Node test runner)
-cd server
-npm test
+### Deploying Firebase Security Rules
 
-# Client production build check
-cd client
-npm run build
-```
-
-### 4. Deploying Firebase Security Rules
-Because all Firestore and Cloud Storage operations are executed through `firebase-admin` on the Express server, [firestore.rules](firestore.rules) and [storage.rules](storage.rules) deny all direct client reads and writes:
+Because all database and storage reads/writes run on the backend via `firebase-admin`, [`firestore.rules`](firestore.rules) and [`storage.rules`](storage.rules) deny all direct client access:
 
 ```bash
 firebase deploy --only firestore:rules,storage
@@ -159,14 +155,23 @@ firebase deploy --only firestore:rules,storage
 
 ---
 
-## Screenshots
+## Design Decisions
 
-| Landing Hero (`1440px`) | 3D Scroll Journey (`1440px`) |
-| --- | --- |
-| ![Landing Hero](docs/screenshots/landing.png) | ![Scroll Journey](docs/screenshots/scroll-journey.png) |
+- **Server-side quiz grading:** Questions generated in `GET /api/quiz/questions` are stored in `quizSessions` without sending `correctAnswer` to the client; `POST /api/quiz/submit` verifies session ownership and grades strictly on the server.
+- **No fabricated data fallbacks:** If Groq is unavailable during roadmap or daily-task generation, endpoints return an unsaved preview (`isFallback: true`) instead of saving placeholder plans into Firestore.
+- **Schema validation & log redaction:** Write routes validate bodies and query params with `zod` (`{ error, details }` 400 responses). HTTP and app logs use `pino` / `pino-http` with request IDs (`X-Request-Id`) and redaction for authorization headers, tokens, resume text, and full job descriptions.
 
-> **TODO:** Add authenticated `1440px` screenshots once signed into `<DEMO_EMAIL>`:
-> - `docs/screenshots/dashboard.png` (`/dashboard` — ReadinessRing, SkillRadar, 12-week activity calendar, Check a job card)
-> - `docs/screenshots/quiz-results.png` (`/quiz` — ReadinessRing score card and collapsible answer review)
-> - `docs/screenshots/roadmap.png` (`/roadmap` — Overall completion bar, phase stepper, and task list)
-> - `docs/screenshots/job-fit.png` (`/job-fit` — Job fit score ring, matched/missing chips, and grounded resume suggestions)
+---
+
+## Limitations and Roadmap
+
+- **Free-tier cold starts and in-memory rate limits:** Render free-tier instances sleep on idle, and `express-rate-limit` keeps counters in process memory (resets on restart; single-instance only). Next: move rate-limit counters to Redis if scaling past one instance.
+- **Fixed English skill catalog in Job Fit:** `SKILL_CATALOG` in [`server/utils/jobFitHelpers.js`](server/utils/jobFitHelpers.js) covers ~50 software, cloud, and data terms. Non-English job descriptions or non-tech roles will score low or `0`. Next: support role-selectable skill taxonomies.
+- **Fallback behavior when external keys are omitted:** Missing Adzuna or YouTube keys fall back to Groq job suggestions or search links rather than failing the dashboard.
+- **Mocked route tests instead of live Firebase integration tests:** `server/tests/` exercises pure helpers, Zod schemas, and real Express routes against in-memory mocked Firestore/Auth/Groq. Next: run end-to-end tests against Firebase Emulators and Playwright in CI.
+
+---
+
+## License
+
+[MIT](LICENSE)
